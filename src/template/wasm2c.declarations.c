@@ -392,10 +392,10 @@ static inline void load_data(u8* dest, const u8* src, size_t n) {
   wasm_rt_memcpy(dest, src, n);
 }
 
-#define LOAD_DATA(m, o, i, s)         \
-  do {                                \
-    MEM_RANGE_CHECK((&m), o, s, true);\
-    load_data(&(m).data[o], i, s);    \
+#define LOAD_DATA(m, o, i, s)                            \
+  do {                                                   \
+    MEM_RANGE_CHECK((&m), o, s, true);                   \
+    load_data((u8*)(uintptr_t)&(m).data[o], i, s);       \
   } while (0)
 
 #define DEF_MEM_CHECKS0_RW(name, shared, mem_type, ret_kw, return_type,       \
@@ -890,6 +890,60 @@ static inline void memory_init(wasm_rt_memory_t* dest,
     TRAP(OOB);
   LOAD_DATA((*dest), dest_addr, src + src_addr, n);
 }
+
+#ifdef WASM_RT_C11_AVAILABLE
+static inline void memory_fill_shared(wasm_rt_shared_memory_t* mem,
+                                      u64 d,
+                                      u32 val,
+                                      u64 n) {
+  MEM_RANGE_CHECK(mem, d, n, true);
+  memset((void*)(uintptr_t)&mem->data[d], val, n);
+}
+
+static inline void memory_copy_shared(wasm_rt_shared_memory_t* dest,
+                                      const wasm_rt_shared_memory_t* src,
+                                      u64 dest_addr,
+                                      u64 src_addr,
+                                      u64 n) {
+  MEM_RANGE_CHECK(dest, dest_addr, n, true);
+  MEM_RANGE_CHECK(src, src_addr, n, false);
+  memmove((void*)(uintptr_t)&dest->data[dest_addr],
+          (const void*)(uintptr_t)&src->data[src_addr], n);
+}
+
+static inline void memory_copy_shared_src_unshared(wasm_rt_shared_memory_t* dest,
+                                                   const wasm_rt_memory_t* src,
+                                                   u64 dest_addr,
+                                                   u64 src_addr,
+                                                   u64 n) {
+  MEM_RANGE_CHECK(dest, dest_addr, n, true);
+  MEM_RANGE_CHECK(src, src_addr, n, false);
+  memmove((void*)(uintptr_t)&dest->data[dest_addr], &src->data[src_addr], n);
+}
+
+static inline void memory_copy_unshared_src_shared(
+    wasm_rt_memory_t* dest,
+    const wasm_rt_shared_memory_t* src,
+    u64 dest_addr,
+    u64 src_addr,
+    u64 n) {
+  MEM_RANGE_CHECK(dest, dest_addr, n, true);
+  MEM_RANGE_CHECK(src, src_addr, n, false);
+  memmove(&dest->data[dest_addr],
+          (const void*)(uintptr_t)&src->data[src_addr], n);
+}
+
+static inline void memory_init_shared(wasm_rt_shared_memory_t* dest,
+                                      const u8* src,
+                                      u32 src_size,
+                                      u64 dest_addr,
+                                      u32 src_addr,
+                                      u32 n) {
+  if (UNLIKELY(src_addr + (uint64_t)n > src_size))
+    TRAP(OOB);
+  LOAD_DATA((*dest), dest_addr, src + src_addr, n);
+}
+#endif
 
 typedef enum {
   RefFunc,

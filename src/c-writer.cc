@@ -3983,7 +3983,8 @@ void CWriter::Write(const ExprList& exprs) {
         const auto inst = cast<MemoryFillExpr>(&expr);
         Memory* memory =
             module_->memories[module_->GetMemoryIndex(inst->memidx)];
-        Write("memory_fill(",
+        Write(memory->page_limits.is_shared ? "memory_fill_shared("
+                                            : "memory_fill(",
               ExternalInstancePtr(ModuleFieldType::Memory, memory->name), ", ",
               StackVar(2), ", ", StackVar(1), ", ", StackVar(0), ");",
               Newline());
@@ -3995,7 +3996,16 @@ void CWriter::Write(const ExprList& exprs) {
         Memory* dest_memory =
             module_->memories[module_->GetMemoryIndex(inst->destmemidx)];
         const Memory* src_memory = module_->GetMemory(inst->srcmemidx);
-        Write("memory_copy(",
+        const char* copy_fn =
+            (dest_memory->page_limits.is_shared &&
+             src_memory->page_limits.is_shared)
+                ? "memory_copy_shared("
+            : dest_memory->page_limits.is_shared
+                ? "memory_copy_shared_src_unshared("
+            : src_memory->page_limits.is_shared
+                ? "memory_copy_unshared_src_shared("
+                : "memory_copy(";
+        Write(copy_fn,
               ExternalInstancePtr(ModuleFieldType::Memory, dest_memory->name),
               ", ",
               ExternalInstancePtr(ModuleFieldType::Memory, src_memory->name),
@@ -4009,7 +4019,8 @@ void CWriter::Write(const ExprList& exprs) {
         Memory* dest_memory =
             module_->memories[module_->GetMemoryIndex(inst->memidx)];
         const DataSegment* src_data = module_->GetDataSegment(inst->var);
-        Write("memory_init(",
+        Write(dest_memory->page_limits.is_shared ? "memory_init_shared("
+                                                 : "memory_init(",
               ExternalInstancePtr(ModuleFieldType::Memory, dest_memory->name),
               ", ");
         if (src_data->data.empty()) {
@@ -5896,11 +5907,43 @@ void CWriter::Write(const UnaryExpr& expr) {
 }
 
 void CWriter::Write(const TernaryExpr& expr) {
+  Type result_type = expr.opcode.GetResultType();
   switch (expr.opcode) {
-    case Opcode::V128BitSelect: {
-      Type result_type = expr.opcode.GetResultType();
+    case Opcode::V128BitSelect:
+    case Opcode::I8X16RelaxedLaneSelect:
+    case Opcode::I16X8RelaxedLaneSelect:
+    case Opcode::I32X4RelaxedLaneSelect:
+    case Opcode::I64X2RelaxedLaneSelect: {
       Write(StackVar(2, result_type), " = ", "simde_wasm_v128_bitselect", "(",
             StackVar(2), ", ", StackVar(1), ", ", StackVar(0), ");", Newline());
+      DropTypes(3);
+      PushType(result_type);
+      break;
+    }
+    case Opcode::F32X4RelaxedMadd: {
+      Write(StackVar(2, result_type), " = simde_wasm_f32x4_add(simde_wasm_f32x4_mul(",
+            StackVar(2), ", ", StackVar(1), "), ", StackVar(0), ");", Newline());
+      DropTypes(3);
+      PushType(result_type);
+      break;
+    }
+    case Opcode::F32X4RelaxedNmadd: {
+      Write(StackVar(2, result_type), " = simde_wasm_f32x4_sub(", StackVar(0),
+            ", simde_wasm_f32x4_mul(", StackVar(2), ", ", StackVar(1), "));", Newline());
+      DropTypes(3);
+      PushType(result_type);
+      break;
+    }
+    case Opcode::F64X2RelaxedMadd: {
+      Write(StackVar(2, result_type), " = simde_wasm_f64x2_add(simde_wasm_f64x2_mul(",
+            StackVar(2), ", ", StackVar(1), "), ", StackVar(0), ");", Newline());
+      DropTypes(3);
+      PushType(result_type);
+      break;
+    }
+    case Opcode::F64X2RelaxedNmadd: {
+      Write(StackVar(2, result_type), " = simde_wasm_f64x2_sub(", StackVar(0),
+            ", simde_wasm_f64x2_mul(", StackVar(2), ", ", StackVar(1), "));", Newline());
       DropTypes(3);
       PushType(result_type);
       break;
@@ -6030,16 +6073,18 @@ void CWriter::Write(const SimdLoadLaneExpr& expr) {
   }
   // clang-format on
   Memory* memory = module_->memories[module_->GetMemoryIndex(expr.memidx)];
+  std::string api =
+      GetMemoryAPIString(*memory, std::string(func) + std::to_string(expr.val));
   Type result_type = expr.opcode.GetResultType();
   if (memory->page_limits.is_64 && !memory->page_limits.is_shared &&
       expr.offset != 0) {
-    Write(StackVar(1, result_type), " = ", func, expr.val,
+    Write(StackVar(1, result_type), " = ", api,
           "_off(wasm_rt_local_memory_base, wasm_rt_local_memory_size, ");
     Write(ExternalInstancePtr(ModuleFieldType::Memory, memory->name),
           ", (u64)(", StackVar(1), "), ", expr.offset, "ull, ", StackVar(0),
           ");", Newline());
   } else {
-    Write(StackVar(1, result_type), " = ", func, expr.val,
+    Write(StackVar(1, result_type), " = ", api,
           "(wasm_rt_local_memory_base, wasm_rt_local_memory_size, ");
     Write(ExternalInstancePtr(ModuleFieldType::Memory, memory->name), ", ");
     WriteMemoryAddress(1, memory, expr.offset);
@@ -6064,16 +6109,18 @@ void CWriter::Write(const SimdStoreLaneExpr& expr) {
   }
   // clang-format on
   Memory* memory = module_->memories[module_->GetMemoryIndex(expr.memidx)];
+  std::string api =
+      GetMemoryAPIString(*memory, std::string(func) + std::to_string(expr.val));
 
   if (memory->page_limits.is_64 && !memory->page_limits.is_shared &&
       expr.offset != 0) {
-    Write(func, expr.val,
+    Write(api,
           "_off(wasm_rt_local_memory_base, wasm_rt_local_memory_size, ");
     Write(ExternalInstancePtr(ModuleFieldType::Memory, memory->name),
           ", (u64)(", StackVar(1), "), ", expr.offset, "ull, ", StackVar(0),
           ");", Newline());
   } else {
-    Write(func, expr.val,
+    Write(api,
           "(wasm_rt_local_memory_base, wasm_rt_local_memory_size, ");
     Write(ExternalInstancePtr(ModuleFieldType::Memory, memory->name), ", ");
     WriteMemoryAddress(1, memory, expr.offset);
@@ -6117,15 +6164,16 @@ void CWriter::Write(const LoadSplatExpr& expr) {
       WABT_UNREACHABLE;
   }
   // clang-format on
+  std::string api = GetMemoryAPIString(*memory, func);
   Type result_type = expr.opcode.GetResultType();
   if (memory->page_limits.is_64 && !memory->page_limits.is_shared &&
       expr.offset != 0) {
-    Write(StackVar(0, result_type), " = ", func,
+    Write(StackVar(0, result_type), " = ", api,
           "_off(wasm_rt_local_memory_base, wasm_rt_local_memory_size, ");
     Write(ExternalInstancePtr(ModuleFieldType::Memory, memory->name),
           ", (u64)(", StackVar(0), "), ", expr.offset, "ull);", Newline());
   } else {
-    Write(StackVar(0, result_type), " = ", func,
+    Write(StackVar(0, result_type), " = ", api,
           "(wasm_rt_local_memory_base, wasm_rt_local_memory_size, ");
     Write(ExternalInstancePtr(ModuleFieldType::Memory, memory->name), ", ");
     WriteMemoryAddress(0, memory, expr.offset);
@@ -6149,15 +6197,16 @@ void CWriter::Write(const LoadZeroExpr& expr) {
   }
   // clang-format on
 
+  std::string api = GetMemoryAPIString(*memory, func);
   Type result_type = expr.opcode.GetResultType();
   if (memory->page_limits.is_64 && !memory->page_limits.is_shared &&
       expr.offset != 0) {
-    Write(StackVar(0, result_type), " = ", func,
+    Write(StackVar(0, result_type), " = ", api,
           "_off(wasm_rt_local_memory_base, wasm_rt_local_memory_size, ");
     Write(ExternalInstancePtr(ModuleFieldType::Memory, memory->name),
           ", (u64)(", StackVar(0), "), ", expr.offset, "ull);", Newline());
   } else {
-    Write(StackVar(0, result_type), " = ", func,
+    Write(StackVar(0, result_type), " = ", api,
           "(wasm_rt_local_memory_base, wasm_rt_local_memory_size, ");
     Write(ExternalInstancePtr(ModuleFieldType::Memory, memory->name), ", ");
     WriteMemoryAddress(0, memory, expr.offset);
