@@ -416,6 +416,7 @@ class CWriter {
   void WriteElemTableInit(bool, const ElemSegment*, const Table*);
   bool IsSingleUnsharedDefault32Memory();
   bool IsSingleUnsharedMemory64();
+  bool IsSingleSharedMemory64();
   bool IsSingleUnsharedMemory();
   void WriteLocalMemoryBaseSizeDeclaration();
   void RefreshLocalMemorySize();
@@ -1604,6 +1605,8 @@ void CWriter::WriteSourceTop() {
     Write("#define IS_SINGLE_UNSHARED_DEFAULT32_MEMORY 1", Newline());
   } else if (IsSingleUnsharedMemory64()) {
     Write("#define IS_SINGLE_UNSHARED_MEMORY64 1", Newline());
+  } else if (IsSingleSharedMemory64()) {
+    Write("#define IS_SINGLE_SHARED_MEMORY64 1", Newline());
   }
 
   Write(s_source_declarations, Newline());
@@ -2653,10 +2656,25 @@ bool CWriter::IsSingleUnsharedMemory64() {
          module_->memories[0]->page_limits.is_64;
 }
 
+bool CWriter::IsSingleSharedMemory64() {
+  return module_->memories.size() == 1 &&
+         module_->memories[0]->page_limits.is_shared &&
+         module_->memories[0]->page_limits.is_64 &&
+         module_->memories[0]->page_size == WABT_DEFAULT_PAGE_SIZE;
+}
+
 void CWriter::WriteLocalMemoryBaseSizeDeclaration() {
   if (IsSingleUnsharedMemory64()) {
     const Memory* memory = module_->memories[0];
     Write("uint8_t* wasm_rt_local_memory_base = (",
+          ExternalInstancePtr(ModuleFieldType::Memory, memory->name),
+          ")->data;", Newline(),
+          "uint64_t wasm_rt_local_memory_size = (",
+          ExternalInstancePtr(ModuleFieldType::Memory, memory->name),
+          ")->size;", Newline());
+  } else if (IsSingleSharedMemory64()) {
+    const Memory* memory = module_->memories[0];
+    Write("uint8_t* __restrict__ const wasm_rt_local_memory_base = (uint8_t*)(",
           ExternalInstancePtr(ModuleFieldType::Memory, memory->name),
           ")->data;", Newline(),
           "uint64_t wasm_rt_local_memory_size = (",
@@ -2696,6 +2714,7 @@ void CWriter::RefreshLocalMemorySize() {
     NonIndented([&] { Write("#endif", Newline()); });
   } else if (IsSingleUnsharedMemory64()) {
     Memory* memory = module_->memories[0];
+    NonIndented([&] { Write("#if !WASM_RT_FIXED_MEMORY_SIZE", Newline()); });
     Write("wasm_rt_local_memory_base = (",
           ExternalInstancePtr(ModuleFieldType::Memory, memory->name),
           ")->data;", Newline(),
@@ -2703,6 +2722,14 @@ void CWriter::RefreshLocalMemorySize() {
           ExternalInstancePtr(ModuleFieldType::Memory, memory->name),
           ")->size;", Newline());
     InstallSegueBase(memory, false /* save_old_value */);
+    NonIndented([&] { Write("#endif", Newline()); });
+  } else if (IsSingleSharedMemory64()) {
+    Memory* memory = module_->memories[0];
+    NonIndented([&] { Write("#if !WASM_RT_FIXED_MEMORY_SIZE", Newline()); });
+    Write("wasm_rt_local_memory_size = (",
+          ExternalInstancePtr(ModuleFieldType::Memory, memory->name),
+          ")->size;", Newline());
+    NonIndented([&] { Write("#endif", Newline()); });
   }
 }
 
@@ -3412,7 +3439,7 @@ void CWriter::WriteParamsAndLocals() {
 
 void CWriter::WriteParams(const std::vector<std::string>& index_to_name,
                           bool setjmp_safe) {
-  Write(ModuleInstanceTypeName(), "* instance");
+  Write(ModuleInstanceTypeName(), "* __restrict__ instance");
   if (func_->GetNumParams() != 0) {
     Indent(4);
     for (Index i = 0; i < func_->GetNumParams(); ++i) {
@@ -5522,8 +5549,7 @@ void CWriter::Write(const LoadExpr& expr) {
   func = GetMemoryAPIString(*memory, func);
 
   Type result_type = expr.opcode.GetResultType();
-  if (memory->page_limits.is_64 && !memory->page_limits.is_shared &&
-      expr.offset != 0) {
+  if (memory->page_limits.is_64 && expr.offset != 0) {
     Write(StackVar(0, result_type), " = ", func,
           "_off(wasm_rt_local_memory_base, wasm_rt_local_memory_size, ");
     Write(ExternalInstancePtr(ModuleFieldType::Memory, memory->name),
@@ -5562,8 +5588,7 @@ void CWriter::Write(const StoreExpr& expr) {
   Memory* memory = module_->memories[module_->GetMemoryIndex(expr.memidx)];
   func = GetMemoryAPIString(*memory, func);
 
-  if (memory->page_limits.is_64 && !memory->page_limits.is_shared &&
-      expr.offset != 0) {
+  if (memory->page_limits.is_64 && expr.offset != 0) {
     Write(func, "_off(wasm_rt_local_memory_base, wasm_rt_local_memory_size, ");
     Write(ExternalInstancePtr(ModuleFieldType::Memory, memory->name),
           ", (u64)(", StackVar(1), "), ", expr.offset, "ull, ", StackVar(0),
@@ -6076,8 +6101,7 @@ void CWriter::Write(const SimdLoadLaneExpr& expr) {
   std::string api =
       GetMemoryAPIString(*memory, std::string(func) + std::to_string(expr.val));
   Type result_type = expr.opcode.GetResultType();
-  if (memory->page_limits.is_64 && !memory->page_limits.is_shared &&
-      expr.offset != 0) {
+  if (memory->page_limits.is_64 && expr.offset != 0) {
     Write(StackVar(1, result_type), " = ", api,
           "_off(wasm_rt_local_memory_base, wasm_rt_local_memory_size, ");
     Write(ExternalInstancePtr(ModuleFieldType::Memory, memory->name),
@@ -6112,8 +6136,7 @@ void CWriter::Write(const SimdStoreLaneExpr& expr) {
   std::string api =
       GetMemoryAPIString(*memory, std::string(func) + std::to_string(expr.val));
 
-  if (memory->page_limits.is_64 && !memory->page_limits.is_shared &&
-      expr.offset != 0) {
+  if (memory->page_limits.is_64 && expr.offset != 0) {
     Write(api,
           "_off(wasm_rt_local_memory_base, wasm_rt_local_memory_size, ");
     Write(ExternalInstancePtr(ModuleFieldType::Memory, memory->name),
@@ -6166,8 +6189,7 @@ void CWriter::Write(const LoadSplatExpr& expr) {
   // clang-format on
   std::string api = GetMemoryAPIString(*memory, func);
   Type result_type = expr.opcode.GetResultType();
-  if (memory->page_limits.is_64 && !memory->page_limits.is_shared &&
-      expr.offset != 0) {
+  if (memory->page_limits.is_64 && expr.offset != 0) {
     Write(StackVar(0, result_type), " = ", api,
           "_off(wasm_rt_local_memory_base, wasm_rt_local_memory_size, ");
     Write(ExternalInstancePtr(ModuleFieldType::Memory, memory->name),
@@ -6199,8 +6221,7 @@ void CWriter::Write(const LoadZeroExpr& expr) {
 
   std::string api = GetMemoryAPIString(*memory, func);
   Type result_type = expr.opcode.GetResultType();
-  if (memory->page_limits.is_64 && !memory->page_limits.is_shared &&
-      expr.offset != 0) {
+  if (memory->page_limits.is_64 && expr.offset != 0) {
     Write(StackVar(0, result_type), " = ", api,
           "_off(wasm_rt_local_memory_base, wasm_rt_local_memory_size, ");
     Write(ExternalInstancePtr(ModuleFieldType::Memory, memory->name),

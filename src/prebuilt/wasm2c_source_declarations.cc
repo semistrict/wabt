@@ -30,7 +30,7 @@ R"w2c_template(
 )w2c_template"
 R"w2c_template(    ((WASM_RT_USE_MMAP && IS_SINGLE_UNSHARED_DEFAULT32_MEMORY) || \
 )w2c_template"
-R"w2c_template(     IS_SINGLE_UNSHARED_MEMORY64)
+R"w2c_template(     IS_SINGLE_UNSHARED_MEMORY64 || IS_SINGLE_SHARED_MEMORY64)
 )w2c_template"
 R"w2c_template(#define WASM_RT_USE_LOCAL_MEMORY_BASE_SIZE_FOR_THIS_MODULE 1
 )w2c_template"
@@ -474,7 +474,70 @@ R"w2c_template(#endif
 R"w2c_template(
 // MEMCHECK_GENERAL can be used for any memory
 )w2c_template"
-R"w2c_template(#if WASM_RT_USE_LOCAL_MEMORY_BASE_SIZE_FOR_THIS_MODULE
+R"w2c_template(#ifndef WASM_RT_MEM64_GUARD_SIZE
+)w2c_template"
+R"w2c_template(#define WASM_RT_MEM64_GUARD_SIZE (64ULL * 1024ULL * 1024ULL)
+)w2c_template"
+R"w2c_template(#endif
+)w2c_template"
+R"w2c_template(
+#if WASM_RT_USE_LOCAL_MEMORY_BASE_SIZE_FOR_THIS_MODULE && \
+)w2c_template"
+R"w2c_template(    defined(WASM_RT_MEM64_GUARD_PAGES) && WASM_RT_MEM64_GUARD_PAGES && \
+)w2c_template"
+R"w2c_template(    WASM_RT_MEMCHECK_GUARD_PAGES && IS_SINGLE_SHARED_MEMORY64
+)w2c_template"
+R"w2c_template(// Strict SFI single-check bounds check for memory64 with a >=64 MiB PROT_NONE
+)w2c_template"
+R"w2c_template(// guard region immediately following [0, local_memory_size):
+)w2c_template"
+R"w2c_template(//   - If a >= local_memory_size -> traps in software (1 cmp + b.hs).
+)w2c_template"
+R"w2c_template(//   - If a < local_memory_size and a + off + sizeof(t) > local_memory_size
+)w2c_template"
+R"w2c_template(//     (with constant off <= 64 MiB - sizeof(t)) -> touches PROT_NONE guard ->
+)w2c_template"
+R"w2c_template(//     traps immediately in hardware (SIGSEGV/SIGBUS).
+)w2c_template"
+R"w2c_template(// Checking only `a >= local_memory_size` lets LLVM CSE bounds checks across
+)w2c_template"
+R"w2c_template(// all field accesses of the same struct/pointer!
+)w2c_template"
+R"w2c_template(#define MEMCHECK_GENERAL(mem, local_memory_size, a, t) \
+)w2c_template"
+R"w2c_template(  WASM_RT_CHECK_BASE(mem);                             \
+)w2c_template"
+R"w2c_template(  if (UNLIKELY((uint64_t)(a) >= (local_memory_size)))  \
+)w2c_template"
+R"w2c_template(    TRAP(OOB);
+)w2c_template"
+R"w2c_template(#define MEMCHECK_GENERAL_OFF(mem, local_memory_size, a, off, t)              \
+)w2c_template"
+R"w2c_template(  WASM_RT_CHECK_BASE(mem);                                                   \
+)w2c_template"
+R"w2c_template(  if (__builtin_constant_p(off) &&                                           \
+)w2c_template"
+R"w2c_template(      (uint64_t)(off) <= WASM_RT_MEM64_GUARD_SIZE - (uint64_t)sizeof(t)) {   \
+)w2c_template"
+R"w2c_template(    if (UNLIKELY((uint64_t)(a) >= (local_memory_size)))                      \
+)w2c_template"
+R"w2c_template(      TRAP(OOB);                                                             \
+)w2c_template"
+R"w2c_template(  } else {                                                                   \
+)w2c_template"
+R"w2c_template(    if (UNLIKELY((uint64_t)(off) > UINT64_MAX - (uint64_t)sizeof(t) ||       \
+)w2c_template"
+R"w2c_template(                 (uint64_t)(off) + (uint64_t)sizeof(t) > (local_memory_size) || \
+)w2c_template"
+R"w2c_template(                 (uint64_t)(a) > (local_memory_size) -                       \
+)w2c_template"
+R"w2c_template(                     ((uint64_t)(off) + (uint64_t)sizeof(t))))               \
+)w2c_template"
+R"w2c_template(      TRAP(OOB);                                                             \
+)w2c_template"
+R"w2c_template(  }
+)w2c_template"
+R"w2c_template(#elif WASM_RT_USE_LOCAL_MEMORY_BASE_SIZE_FOR_THIS_MODULE
 )w2c_template"
 R"w2c_template(#define MEMCHECK_GENERAL(mem, local_memory_size, a, t)                      \
 )w2c_template"
@@ -618,7 +681,9 @@ R"w2c_template(#if WASM_RT_MEMCHECK_BOUNDS_CHECK ||                    \
 )w2c_template"
 R"w2c_template(    WASM_RT_NONCONFORMING_ALLOW_OOB_READ_ELIMINATION || \
 )w2c_template"
-R"w2c_template(    IS_SINGLE_UNSHARED_MEMORY64
+R"w2c_template(    IS_SINGLE_UNSHARED_MEMORY64 ||                      \
+)w2c_template"
+R"w2c_template(    IS_SINGLE_SHARED_MEMORY64
 )w2c_template"
 R"w2c_template(#define FORCE_READ_INT(var)
 )w2c_template"

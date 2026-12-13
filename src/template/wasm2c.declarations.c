@@ -15,7 +15,7 @@
 
 #if WASM_RT_USE_LOCAL_MEMORY_BASE_SIZE &&                         \
     ((WASM_RT_USE_MMAP && IS_SINGLE_UNSHARED_DEFAULT32_MEMORY) || \
-     IS_SINGLE_UNSHARED_MEMORY64)
+     IS_SINGLE_UNSHARED_MEMORY64 || IS_SINGLE_SHARED_MEMORY64)
 #define WASM_RT_USE_LOCAL_MEMORY_BASE_SIZE_FOR_THIS_MODULE 1
 #else
 #define WASM_RT_USE_LOCAL_MEMORY_BASE_SIZE_FOR_THIS_MODULE 0
@@ -248,7 +248,39 @@ static inline void wasm_rt_dax_trap_shared(const void* mem,
 #endif
 
 // MEMCHECK_GENERAL can be used for any memory
-#if WASM_RT_USE_LOCAL_MEMORY_BASE_SIZE_FOR_THIS_MODULE
+#ifndef WASM_RT_MEM64_GUARD_SIZE
+#define WASM_RT_MEM64_GUARD_SIZE (64ULL * 1024ULL * 1024ULL)
+#endif
+
+#if WASM_RT_USE_LOCAL_MEMORY_BASE_SIZE_FOR_THIS_MODULE && \
+    defined(WASM_RT_MEM64_GUARD_PAGES) && WASM_RT_MEM64_GUARD_PAGES && \
+    WASM_RT_MEMCHECK_GUARD_PAGES && IS_SINGLE_SHARED_MEMORY64
+// Strict SFI single-check bounds check for memory64 with a >=64 MiB PROT_NONE
+// guard region immediately following [0, local_memory_size):
+//   - If a >= local_memory_size -> traps in software (1 cmp + b.hs).
+//   - If a < local_memory_size and a + off + sizeof(t) > local_memory_size
+//     (with constant off <= 64 MiB - sizeof(t)) -> touches PROT_NONE guard ->
+//     traps immediately in hardware (SIGSEGV/SIGBUS).
+// Checking only `a >= local_memory_size` lets LLVM CSE bounds checks across
+// all field accesses of the same struct/pointer!
+#define MEMCHECK_GENERAL(mem, local_memory_size, a, t) \
+  WASM_RT_CHECK_BASE(mem);                             \
+  if (UNLIKELY((uint64_t)(a) >= (local_memory_size)))  \
+    TRAP(OOB);
+#define MEMCHECK_GENERAL_OFF(mem, local_memory_size, a, off, t)              \
+  WASM_RT_CHECK_BASE(mem);                                                   \
+  if (__builtin_constant_p(off) &&                                           \
+      (uint64_t)(off) <= WASM_RT_MEM64_GUARD_SIZE - (uint64_t)sizeof(t)) {   \
+    if (UNLIKELY((uint64_t)(a) >= (local_memory_size)))                      \
+      TRAP(OOB);                                                             \
+  } else {                                                                   \
+    if (UNLIKELY((uint64_t)(off) > UINT64_MAX - (uint64_t)sizeof(t) ||       \
+                 (uint64_t)(off) + (uint64_t)sizeof(t) > (local_memory_size) || \
+                 (uint64_t)(a) > (local_memory_size) -                       \
+                     ((uint64_t)(off) + (uint64_t)sizeof(t))))               \
+      TRAP(OOB);                                                             \
+  }
+#elif WASM_RT_USE_LOCAL_MEMORY_BASE_SIZE_FOR_THIS_MODULE
 #define MEMCHECK_GENERAL(mem, local_memory_size, a, t)                      \
   WASM_RT_CHECK_BASE(mem);                                                  \
   if (UNLIKELY((uint64_t)sizeof(t) > (local_memory_size) ||                 \
@@ -321,7 +353,8 @@ static inline void wasm_rt_dax_trap_shared(const void* mem,
 // done using FORCE_READ_INT/FORCE_READ_FLOAT
 #if WASM_RT_MEMCHECK_BOUNDS_CHECK ||                    \
     WASM_RT_NONCONFORMING_ALLOW_OOB_READ_ELIMINATION || \
-    IS_SINGLE_UNSHARED_MEMORY64
+    IS_SINGLE_UNSHARED_MEMORY64 ||                      \
+    IS_SINGLE_SHARED_MEMORY64
 #define FORCE_READ_INT(var)
 #define FORCE_READ_FLOAT(var)
 #elif (defined(__GNUC__) || defined(__clang__)) && WASM_RT_MEMCHECK_GUARD_PAGES
