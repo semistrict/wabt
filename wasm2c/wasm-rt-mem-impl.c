@@ -321,36 +321,47 @@ uint32_t wasm_rt_atomic_wait32(wasm_rt_shared_memory_t* memory,
     return 2; /* timed-out */
   }
 #if defined(__APPLE__) || defined(__linux__)
-  // Adaptive short spin (~15 us) before entering OS kernel sleep so cross-vCPU
-  // wakeups (IPIs, futexes, kwvsock IRQs, DB latches) complete in ~100 ns
-  // instead of ~10-15 us OS scheduler sleep/wake, while staying 0% CPU when idle.
-  // Check the clock only every 1024 pause iterations so we don't hammer
-  // mach_absolute_time / clock_gettime during the spin.
+  // Adaptive short spin before entering OS kernel sleep so fast cross-vCPU
+  // handoffs (IPIs, uncontended futexes, latches) complete in ~100 ns instead
+  // of a ~10 us OS sleep/wake, without burning cores on long contended waits
+  // (e.g. Postgres LWLock / WAL fsync sleeps). Cap default spin to ~2 us
+  // (~64 pause loops before checking clock); overrideable via REKERNEL_WAIT_SPIN_NS.
+  static uint64_t s_spin_ns = UINT64_MAX;
+  if (__builtin_expect(s_spin_ns == UINT64_MAX, 0)) {
+    const char* env_spin = getenv("REKERNEL_WAIT_SPIN_NS");
+    if (env_spin && env_spin[0] != '\0') {
+      s_spin_ns = (uint64_t)strtoull(env_spin, NULL, 10);
+    } else {
+      s_spin_ns = 2000ULL;
+    }
+  }
   uint64_t t_start = 0;
   uint64_t deadline = 0;
   uint64_t spin_until = 0;
-  for (unsigned iter = 0; iter < 4096u; iter++) {
-    if (atomic_load_explicit(ptr, memory_order_acquire) != expected) {
-      return 1; /* not-equal (woken during spin) */
-    }
-    if ((iter & 511u) == 511u) {
-      uint64_t now = wasm_rt_now_ns();
-      if (t_start == 0) {
-        t_start = now;
-        deadline = (timeout_ns > 0) ? (t_start + (uint64_t)timeout_ns) : 0;
-        spin_until = t_start + 15000ULL;
-        if (timeout_ns > 0 && deadline < spin_until) {
-          spin_until = deadline;
+  if (s_spin_ns > 0) {
+    for (unsigned iter = 0; iter < 512u; iter++) {
+      if (atomic_load_explicit(ptr, memory_order_acquire) != expected) {
+        return 1; /* not-equal (woken during spin) */
+      }
+      if ((iter & 63u) == 63u) {
+        uint64_t now = wasm_rt_now_ns();
+        if (t_start == 0) {
+          t_start = now;
+          deadline = (timeout_ns > 0) ? (t_start + (uint64_t)timeout_ns) : 0;
+          spin_until = t_start + s_spin_ns;
+          if (timeout_ns > 0 && deadline < spin_until) {
+            spin_until = deadline;
+          }
+        }
+        if (timeout_ns > 0 && now >= deadline) {
+          return 2; /* timed-out */
+        }
+        if (now >= spin_until) {
+          break;
         }
       }
-      if (timeout_ns > 0 && now >= deadline) {
-        return 2; /* timed-out */
-      }
-      if (now >= spin_until) {
-        break;
-      }
+      wasm_rt_cpu_relax();
     }
-    wasm_rt_cpu_relax();
   }
   if (timeout_ns > 0 && deadline == 0) {
     deadline = wasm_rt_now_ns() + (uint64_t)timeout_ns;
