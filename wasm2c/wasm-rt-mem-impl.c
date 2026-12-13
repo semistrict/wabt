@@ -278,6 +278,14 @@ static uint64_t wasm_rt_now_ns(void) {
 #endif
 }
 
+static inline void wasm_rt_cpu_relax(void) {
+#if defined(__aarch64__) || defined(__arm64__)
+  __asm__ __volatile__("yield" ::: "memory");
+#elif defined(__x86_64__) || defined(__i386__)
+  __asm__ __volatile__("pause" ::: "memory");
+#endif
+}
+
 uint32_t wasm_rt_atomic_wait32(wasm_rt_shared_memory_t* memory,
                                uint64_t addr,
                                uint32_t expected,
@@ -289,16 +297,40 @@ uint32_t wasm_rt_atomic_wait32(wasm_rt_shared_memory_t* memory,
   if ((addr & 3ULL) != 0) {
     wasm_rt_trap(WASM_RT_TRAP_UNALIGNED);
   }
-  _Atomic volatile uint32_t* ptr =
-      (_Atomic volatile uint32_t*)(memory->data + addr);
-  if (atomic_load(ptr) != expected) {
+  _Atomic uint32_t* ptr = (_Atomic uint32_t*)((uint8_t*)memory->data + addr);
+  if (atomic_load_explicit(ptr, memory_order_acquire) != expected) {
     return 1; /* not-equal */
   }
   if (timeout_ns == 0) {
     return 2; /* timed-out */
   }
+#if defined(__APPLE__) || defined(__linux__)
+  // Adaptive short spin (~20 us) before entering OS kernel sleep so cross-vCPU
+  // wakeups (IPIs, futexes, kwvsock IRQs, DB latches) complete in ~100 ns
+  // instead of ~10-15 us OS scheduler sleep/wake, while staying 0% CPU when idle.
+  uint64_t t_start = wasm_rt_now_ns();
+  uint64_t deadline = (timeout_ns > 0) ? (t_start + (uint64_t)timeout_ns) : 0;
+  uint64_t spin_until = t_start + 20000ULL;
+  if (timeout_ns > 0 && deadline < spin_until) {
+    spin_until = deadline;
+  }
+  for (unsigned iter = 0;; iter++) {
+    if (atomic_load_explicit(ptr, memory_order_acquire) != expected) {
+      return 1; /* not-equal (woken during spin) */
+    }
+    if ((iter & 31u) == 31u) {
+      uint64_t now = wasm_rt_now_ns();
+      if (timeout_ns > 0 && now >= deadline) {
+        return 2; /* timed-out */
+      }
+      if (now >= spin_until) {
+        break;
+      }
+    }
+    wasm_rt_cpu_relax();
+  }
+#endif
 #if defined(__APPLE__)
-  uint64_t deadline = (timeout_ns > 0) ? (wasm_rt_now_ns() + (uint64_t)timeout_ns) : 0;
   for (;;) {
     int rc;
     if (timeout_ns < 0) {
@@ -321,15 +353,14 @@ uint32_t wasm_rt_atomic_wait32(wasm_rt_shared_memory_t* memory,
       return 2;
     }
     if (errno == EINTR) {
-      if (atomic_load(ptr) != expected) {
+      if (atomic_load_explicit(ptr, memory_order_acquire) != expected) {
         return 0;
       }
       continue;
     }
-    return (atomic_load(ptr) != expected) ? 1 : 0;
+    return (atomic_load_explicit(ptr, memory_order_acquire) != expected) ? 1 : 0;
   }
 #elif defined(__linux__)
-  uint64_t deadline = (timeout_ns > 0) ? (wasm_rt_now_ns() + (uint64_t)timeout_ns) : 0;
   for (;;) {
     struct timespec ts;
     struct timespec* tsp = NULL;
