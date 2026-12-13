@@ -127,7 +127,7 @@ R"w2c_template(    return result;                                               
 )w2c_template"
 R"w2c_template(  }                                                                        \
 )w2c_template"
-R"w2c_template(  DEF_MEM_CHECKS1(name, _, t, return, v128, v128);
+R"w2c_template(  DEF_MEM_CHECKS1_RW(name, _, t, return, v128, v128, false);
 )w2c_template"
 R"w2c_template(
 #define DEFINE_SIMD_STORE(name, t)                                         \

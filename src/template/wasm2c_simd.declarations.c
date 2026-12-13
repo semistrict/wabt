@@ -64,7 +64,7 @@ static inline v128 WASM_ADJUST_ENDIAN_v128(v128 value) {
     SIMD_FORCE_READ(result);                                               \
     return result;                                                         \
   }                                                                        \
-  DEF_MEM_CHECKS1(name, _, t, return, v128, v128);
+  DEF_MEM_CHECKS1_RW(name, _, t, return, v128, v128, false);
 
 #define DEFINE_SIMD_STORE(name, t)                                         \
   static inline void name##_unchecked(                                     \

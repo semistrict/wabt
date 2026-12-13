@@ -129,6 +129,92 @@ static inline uint64_t checked_add_u64(uint64_t a, uint64_t b) {
       TRAP(OOB);                                 \
   } while (0);
 
+#ifdef WASM_RT_DAX
+static __attribute__((noinline, cold)) void wasm_rt_dax_slow_check(
+    const wasm_rt_memory_t* mem,
+    uint64_t addr,
+    uint64_t len,
+    bool is_write) {
+  if (UNLIKELY(!mem->dax_state_table))
+    TRAP(OOB);
+  if (len == 0) {
+    if (UNLIKELY(addr > mem->dax_total_size))
+      TRAP(OOB);
+    return;
+  }
+  if (UNLIKELY(len > mem->dax_total_size || addr > mem->dax_total_size - len))
+    TRAP(OOB);
+  if (UNLIKELY(addr < mem->dax_ram_limit))
+    TRAP(OOB);
+  if (UNLIKELY(is_write && mem->dax_read_only))
+    TRAP(OOB);
+  uint64_t dax_off = addr - mem->dax_ram_limit;
+  uint64_t first_pfn = dax_off >> 12;
+  uint64_t last_pfn = (dax_off + len - 1) >> 12;
+  if (UNLIKELY(last_pfn >= (uint64_t)mem->dax_state_table_len))
+    TRAP(OOB);
+  for (uint64_t pfn = first_pfn; pfn <= last_pfn; pfn++) {
+    uint8_t st = __atomic_load_n(&mem->dax_state_table[pfn], __ATOMIC_ACQUIRE);
+    if (UNLIKELY(st == 0)) {
+      if (UNLIKELY(!mem->dax_fault_cb))
+        TRAP(OOB);
+      uint64_t fault_off = pfn << 12;
+      uint64_t rem = (dax_off + len) - fault_off;
+      uint32_t sz = rem > 65536u ? 65536u : (uint32_t)rem;
+      mem->dax_fault_cb(mem->dax_fault_ctx, fault_off, sz, is_write);
+      st = __atomic_load_n(&mem->dax_state_table[pfn], __ATOMIC_ACQUIRE);
+      if (UNLIKELY(st == 0))
+        TRAP(OOB);
+    }
+    if (is_write && st == 1) {
+      if (mem->dax_fast_wp_dirty_list) {
+        uint8_t expected = 1;
+        if (__atomic_compare_exchange_n(&mem->dax_state_table[pfn], &expected, 2,
+                                        false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+          uint32_t idx =
+              __atomic_fetch_add(mem->dax_dirty_count, 1u, __ATOMIC_ACQ_REL);
+          if (idx < mem->dax_dirty_cap)
+            mem->dax_dirty_list[idx] = (uint32_t)pfn;
+        }
+      } else {
+        if (UNLIKELY(!mem->dax_fault_cb))
+          TRAP(OOB);
+        mem->dax_fault_cb(mem->dax_fault_ctx, pfn << 12, 4096u, true);
+        st = __atomic_load_n(&mem->dax_state_table[pfn], __ATOMIC_ACQUIRE);
+        if (UNLIKELY(st != 2))
+          TRAP(OOB);
+      }
+    }
+  }
+}
+
+static inline void wasm_rt_dax_trap_shared(const void* mem,
+                                           uint64_t addr,
+                                           uint64_t len,
+                                           bool is_write) {
+  (void)mem;
+  (void)addr;
+  (void)len;
+  (void)is_write;
+  TRAP(OOB);
+}
+
+#define WASM_RT_DAX_DISPATCH(mem, addr, len, is_write)  \
+  _Generic((mem),                                       \
+      wasm_rt_memory_t*: wasm_rt_dax_slow_check,        \
+      const wasm_rt_memory_t*: wasm_rt_dax_slow_check,  \
+      default: wasm_rt_dax_trap_shared)((mem), (addr), (len), (is_write))
+
+#define MEM_RANGE_CHECK(mem, offset, len, is_write)                   \
+  do {                                                                \
+    uint64_t res = checked_add_u64((offset), (len));                  \
+    if (UNLIKELY(res > (mem)->size))                                  \
+      WASM_RT_DAX_DISPATCH((mem), (offset), (len), (is_write));       \
+  } while (0)
+#else
+#define MEM_RANGE_CHECK(mem, offset, len, is_write) RANGE_CHECK(mem, offset, len)
+#endif
+
 #if WASM_RT_USE_SEGUE_FOR_THIS_MODULE && WASM_RT_SANITY_CHECKS
 #include <stdio.h>
 #define WASM_RT_CHECK_BASE(mem)                                               \
@@ -186,6 +272,48 @@ static inline uint64_t checked_add_u64(uint64_t a, uint64_t b) {
                (uint64_t)(a) > (mem)->size -                          \
                    ((uint64_t)(off) + (uint64_t)sizeof(t))))          \
     TRAP(OOB);
+#endif
+
+#ifdef WASM_RT_DAX
+#if WASM_RT_USE_LOCAL_MEMORY_BASE_SIZE_FOR_THIS_MODULE
+#define MEMCHECK_GENERAL_RW(mem, local_memory_size, a, t, is_write)         \
+  WASM_RT_CHECK_BASE(mem);                                                  \
+  if (UNLIKELY((uint64_t)sizeof(t) > (local_memory_size) ||                 \
+               (uint64_t)(a) > (local_memory_size) - (uint64_t)sizeof(t)))  \
+    WASM_RT_DAX_DISPATCH((mem), (uint64_t)(a), (uint64_t)sizeof(t),         \
+                         (is_write));
+#define MEMCHECK_GENERAL_OFF_RW(mem, local_memory_size, a, off, t, is_write) \
+  WASM_RT_CHECK_BASE(mem);                                                   \
+  if (UNLIKELY((uint64_t)(off) > UINT64_MAX - (uint64_t)sizeof(t) ||         \
+               (uint64_t)(off) + (uint64_t)sizeof(t) > (local_memory_size) || \
+               (uint64_t)(a) > (local_memory_size) -                         \
+                   ((uint64_t)(off) + (uint64_t)sizeof(t)))) {               \
+    if (UNLIKELY((uint64_t)(a) > UINT64_MAX - (uint64_t)(off)))              \
+      TRAP(OOB);                                                             \
+    WASM_RT_DAX_DISPATCH((mem), (uint64_t)(a) + (uint64_t)(off),             \
+                         (uint64_t)sizeof(t), (is_write));                   \
+  }
+#else
+#define MEMCHECK_GENERAL_RW(mem, local_memory_size, a, t, is_write) \
+  WASM_RT_CHECK_BASE(mem);                                          \
+  MEM_RANGE_CHECK((mem), (uint64_t)(a), (uint64_t)sizeof(t), (is_write));
+#define MEMCHECK_GENERAL_OFF_RW(mem, local_memory_size, a, off, t, is_write) \
+  WASM_RT_CHECK_BASE(mem);                                                   \
+  if (UNLIKELY((uint64_t)(off) > UINT64_MAX - (uint64_t)sizeof(t) ||         \
+               (uint64_t)(off) + (uint64_t)sizeof(t) > (mem)->size ||        \
+               (uint64_t)(a) > (mem)->size -                                 \
+                   ((uint64_t)(off) + (uint64_t)sizeof(t)))) {               \
+    if (UNLIKELY((uint64_t)(a) > UINT64_MAX - (uint64_t)(off)))              \
+      TRAP(OOB);                                                             \
+    WASM_RT_DAX_DISPATCH((mem), (uint64_t)(a) + (uint64_t)(off),             \
+                         (uint64_t)sizeof(t), (is_write));                   \
+  }
+#endif
+#else
+#define MEMCHECK_GENERAL_RW(mem, local_memory_size, a, t, is_write) \
+  MEMCHECK_GENERAL(mem, local_memory_size, a, t)
+#define MEMCHECK_GENERAL_OFF_RW(mem, local_memory_size, a, off, t, is_write) \
+  MEMCHECK_GENERAL_OFF(mem, local_memory_size, a, off, t)
 #endif
 
 // When using guard pages, reads have to be immediately consumed so that OOB
@@ -264,13 +392,14 @@ static inline void load_data(u8* dest, const u8* src, size_t n) {
   wasm_rt_memcpy(dest, src, n);
 }
 
-#define LOAD_DATA(m, o, i, s)      \
-  do {                             \
-    RANGE_CHECK((&m), o, s);       \
-    load_data(&(m).data[o], i, s); \
+#define LOAD_DATA(m, o, i, s)         \
+  do {                                \
+    MEM_RANGE_CHECK((&m), o, s, true);\
+    load_data(&(m).data[o], i, s);    \
   } while (0)
 
-#define DEF_MEM_CHECKS0(name, shared, mem_type, ret_kw, return_type)          \
+#define DEF_MEM_CHECKS0_RW(name, shared, mem_type, ret_kw, return_type,       \
+                           is_write)                                          \
   static inline return_type name##_default32(                                 \
       uint8_t* const wasm_rt_local_memory_base,                               \
       uint64_t wasm_rt_local_memory_size, wasm_rt##shared##memory_t* mem,     \
@@ -281,20 +410,24 @@ static inline void load_data(u8* dest, const u8* src, size_t n) {
   static inline return_type name(uint8_t* const wasm_rt_local_memory_base,    \
                                  uint64_t wasm_rt_local_memory_size,          \
                                  wasm_rt##shared##memory_t* mem, u64 addr) {  \
-    MEMCHECK_GENERAL(mem, wasm_rt_local_memory_size, addr, mem_type);         \
+    MEMCHECK_GENERAL_RW(mem, wasm_rt_local_memory_size, addr, mem_type,       \
+                        is_write);                                            \
     ret_kw name##_unchecked(wasm_rt_local_memory_base, mem, addr);            \
   }                                                                           \
   static inline return_type name##_off(                                       \
       uint8_t* const wasm_rt_local_memory_base,                               \
       uint64_t wasm_rt_local_memory_size, wasm_rt##shared##memory_t* mem,     \
       u64 addr, u64 offset) {                                                 \
-    MEMCHECK_GENERAL_OFF(mem, wasm_rt_local_memory_size, addr, offset,        \
-                         mem_type);                                           \
+    MEMCHECK_GENERAL_OFF_RW(mem, wasm_rt_local_memory_size, addr, offset,     \
+                            mem_type, is_write);                              \
     ret_kw name##_unchecked(wasm_rt_local_memory_base, mem, addr + offset);   \
   }
 
-#define DEF_MEM_CHECKS1(name, shared, mem_type, ret_kw, return_type,        \
-                        val_type1)                                          \
+#define DEF_MEM_CHECKS0(name, shared, mem_type, ret_kw, return_type) \
+  DEF_MEM_CHECKS0_RW(name, shared, mem_type, ret_kw, return_type, false)
+
+#define DEF_MEM_CHECKS1_RW(name, shared, mem_type, ret_kw, return_type,     \
+                           val_type1, is_write)                             \
   static inline return_type name##_default32(                               \
       uint8_t* const wasm_rt_local_memory_base,                             \
       uint64_t wasm_rt_local_memory_size, wasm_rt##shared##memory_t* mem,   \
@@ -306,18 +439,23 @@ static inline void load_data(u8* dest, const u8* src, size_t n) {
                                  uint64_t wasm_rt_local_memory_size,        \
                                  wasm_rt##shared##memory_t* mem, u64 addr,  \
                                  val_type1 val1) {                          \
-    MEMCHECK_GENERAL(mem, wasm_rt_local_memory_size, addr, mem_type);       \
+    MEMCHECK_GENERAL_RW(mem, wasm_rt_local_memory_size, addr, mem_type,     \
+                        is_write);                                          \
     ret_kw name##_unchecked(wasm_rt_local_memory_base, mem, addr, val1);    \
   }                                                                         \
   static inline return_type name##_off(                                     \
       uint8_t* const wasm_rt_local_memory_base,                             \
       uint64_t wasm_rt_local_memory_size, wasm_rt##shared##memory_t* mem,   \
       u64 addr, u64 offset, val_type1 val1) {                               \
-    MEMCHECK_GENERAL_OFF(mem, wasm_rt_local_memory_size, addr, offset,      \
-                         mem_type);                                         \
+    MEMCHECK_GENERAL_OFF_RW(mem, wasm_rt_local_memory_size, addr, offset,   \
+                            mem_type, is_write);                            \
     ret_kw name##_unchecked(wasm_rt_local_memory_base, mem, addr + offset,  \
                             val1);                                          \
   }
+
+#define DEF_MEM_CHECKS1(name, shared, mem_type, ret_kw, return_type, \
+                        val_type1)                                   \
+  DEF_MEM_CHECKS1_RW(name, shared, mem_type, ret_kw, return_type, val_type1, true)
 
 #define DEF_MEM_CHECKS2(name, shared, mem_type, ret_kw, return_type,           \
                         val_type1, val_type2)                                  \
@@ -332,15 +470,15 @@ static inline void load_data(u8* dest, const u8* src, size_t n) {
                                  uint64_t wasm_rt_local_memory_size,           \
                                  wasm_rt##shared##memory_t* mem, u64 addr,     \
                                  val_type1 val1, val_type2 val2) {             \
-    MEMCHECK_GENERAL(mem, wasm_rt_local_memory_size, addr, mem_type);          \
+    MEMCHECK_GENERAL_RW(mem, wasm_rt_local_memory_size, addr, mem_type, true); \
     ret_kw name##_unchecked(wasm_rt_local_memory_base, mem, addr, val1, val2); \
   }                                                                            \
   static inline return_type name##_off(                                        \
       uint8_t* const wasm_rt_local_memory_base,                                \
       uint64_t wasm_rt_local_memory_size, wasm_rt##shared##memory_t* mem,      \
       u64 addr, u64 offset, val_type1 val1, val_type2 val2) {                  \
-    MEMCHECK_GENERAL_OFF(mem, wasm_rt_local_memory_size, addr, offset,         \
-                         mem_type);                                            \
+    MEMCHECK_GENERAL_OFF_RW(mem, wasm_rt_local_memory_size, addr, offset,      \
+                            mem_type, true);                                   \
     ret_kw name##_unchecked(wasm_rt_local_memory_base, mem, addr + offset,     \
                             val1, val2);                                       \
   }
@@ -728,7 +866,7 @@ static float wasm_sqrtf(float x) {
 }
 
 static inline void memory_fill(wasm_rt_memory_t* mem, u64 d, u32 val, u64 n) {
-  RANGE_CHECK(mem, d, n);
+  MEM_RANGE_CHECK(mem, d, n, true);
   memset(&mem->data[d], val, n);
 }
 
@@ -737,8 +875,8 @@ static inline void memory_copy(wasm_rt_memory_t* dest,
                                u64 dest_addr,
                                u64 src_addr,
                                u64 n) {
-  RANGE_CHECK(dest, dest_addr, n);
-  RANGE_CHECK(src, src_addr, n);
+  MEM_RANGE_CHECK(dest, dest_addr, n, true);
+  MEM_RANGE_CHECK(src, src_addr, n, false);
   memmove(&dest->data[dest_addr], &src->data[src_addr], n);
 }
 

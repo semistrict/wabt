@@ -242,6 +242,174 @@ R"w2c_template(      TRAP(OOB);                                 \
 R"w2c_template(  } while (0);
 )w2c_template"
 R"w2c_template(
+#ifdef WASM_RT_DAX
+)w2c_template"
+R"w2c_template(static __attribute__((noinline, cold)) void wasm_rt_dax_slow_check(
+)w2c_template"
+R"w2c_template(    const wasm_rt_memory_t* mem,
+)w2c_template"
+R"w2c_template(    uint64_t addr,
+)w2c_template"
+R"w2c_template(    uint64_t len,
+)w2c_template"
+R"w2c_template(    bool is_write) {
+)w2c_template"
+R"w2c_template(  if (UNLIKELY(!mem->dax_state_table))
+)w2c_template"
+R"w2c_template(    TRAP(OOB);
+)w2c_template"
+R"w2c_template(  if (len == 0) {
+)w2c_template"
+R"w2c_template(    if (UNLIKELY(addr > mem->dax_total_size))
+)w2c_template"
+R"w2c_template(      TRAP(OOB);
+)w2c_template"
+R"w2c_template(    return;
+)w2c_template"
+R"w2c_template(  }
+)w2c_template"
+R"w2c_template(  if (UNLIKELY(len > mem->dax_total_size || addr > mem->dax_total_size - len))
+)w2c_template"
+R"w2c_template(    TRAP(OOB);
+)w2c_template"
+R"w2c_template(  if (UNLIKELY(addr < mem->dax_ram_limit))
+)w2c_template"
+R"w2c_template(    TRAP(OOB);
+)w2c_template"
+R"w2c_template(  if (UNLIKELY(is_write && mem->dax_read_only))
+)w2c_template"
+R"w2c_template(    TRAP(OOB);
+)w2c_template"
+R"w2c_template(  uint64_t dax_off = addr - mem->dax_ram_limit;
+)w2c_template"
+R"w2c_template(  uint64_t first_pfn = dax_off >> 12;
+)w2c_template"
+R"w2c_template(  uint64_t last_pfn = (dax_off + len - 1) >> 12;
+)w2c_template"
+R"w2c_template(  if (UNLIKELY(last_pfn >= (uint64_t)mem->dax_state_table_len))
+)w2c_template"
+R"w2c_template(    TRAP(OOB);
+)w2c_template"
+R"w2c_template(  for (uint64_t pfn = first_pfn; pfn <= last_pfn; pfn++) {
+)w2c_template"
+R"w2c_template(    uint8_t st = __atomic_load_n(&mem->dax_state_table[pfn], __ATOMIC_ACQUIRE);
+)w2c_template"
+R"w2c_template(    if (UNLIKELY(st == 0)) {
+)w2c_template"
+R"w2c_template(      if (UNLIKELY(!mem->dax_fault_cb))
+)w2c_template"
+R"w2c_template(        TRAP(OOB);
+)w2c_template"
+R"w2c_template(      uint64_t fault_off = pfn << 12;
+)w2c_template"
+R"w2c_template(      uint64_t rem = (dax_off + len) - fault_off;
+)w2c_template"
+R"w2c_template(      uint32_t sz = rem > 65536u ? 65536u : (uint32_t)rem;
+)w2c_template"
+R"w2c_template(      mem->dax_fault_cb(mem->dax_fault_ctx, fault_off, sz, is_write);
+)w2c_template"
+R"w2c_template(      st = __atomic_load_n(&mem->dax_state_table[pfn], __ATOMIC_ACQUIRE);
+)w2c_template"
+R"w2c_template(      if (UNLIKELY(st == 0))
+)w2c_template"
+R"w2c_template(        TRAP(OOB);
+)w2c_template"
+R"w2c_template(    }
+)w2c_template"
+R"w2c_template(    if (is_write && st == 1) {
+)w2c_template"
+R"w2c_template(      if (mem->dax_fast_wp_dirty_list) {
+)w2c_template"
+R"w2c_template(        uint8_t expected = 1;
+)w2c_template"
+R"w2c_template(        if (__atomic_compare_exchange_n(&mem->dax_state_table[pfn], &expected, 2,
+)w2c_template"
+R"w2c_template(                                        false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+)w2c_template"
+R"w2c_template(          uint32_t idx =
+)w2c_template"
+R"w2c_template(              __atomic_fetch_add(mem->dax_dirty_count, 1u, __ATOMIC_ACQ_REL);
+)w2c_template"
+R"w2c_template(          if (idx < mem->dax_dirty_cap)
+)w2c_template"
+R"w2c_template(            mem->dax_dirty_list[idx] = (uint32_t)pfn;
+)w2c_template"
+R"w2c_template(        }
+)w2c_template"
+R"w2c_template(      } else {
+)w2c_template"
+R"w2c_template(        if (UNLIKELY(!mem->dax_fault_cb))
+)w2c_template"
+R"w2c_template(          TRAP(OOB);
+)w2c_template"
+R"w2c_template(        mem->dax_fault_cb(mem->dax_fault_ctx, pfn << 12, 4096u, true);
+)w2c_template"
+R"w2c_template(        st = __atomic_load_n(&mem->dax_state_table[pfn], __ATOMIC_ACQUIRE);
+)w2c_template"
+R"w2c_template(        if (UNLIKELY(st != 2))
+)w2c_template"
+R"w2c_template(          TRAP(OOB);
+)w2c_template"
+R"w2c_template(      }
+)w2c_template"
+R"w2c_template(    }
+)w2c_template"
+R"w2c_template(  }
+)w2c_template"
+R"w2c_template(}
+)w2c_template"
+R"w2c_template(
+static inline void wasm_rt_dax_trap_shared(const void* mem,
+)w2c_template"
+R"w2c_template(                                           uint64_t addr,
+)w2c_template"
+R"w2c_template(                                           uint64_t len,
+)w2c_template"
+R"w2c_template(                                           bool is_write) {
+)w2c_template"
+R"w2c_template(  (void)mem;
+)w2c_template"
+R"w2c_template(  (void)addr;
+)w2c_template"
+R"w2c_template(  (void)len;
+)w2c_template"
+R"w2c_template(  (void)is_write;
+)w2c_template"
+R"w2c_template(  TRAP(OOB);
+)w2c_template"
+R"w2c_template(}
+)w2c_template"
+R"w2c_template(
+#define WASM_RT_DAX_DISPATCH(mem, addr, len, is_write)  \
+)w2c_template"
+R"w2c_template(  _Generic((mem),                                       \
+)w2c_template"
+R"w2c_template(      wasm_rt_memory_t*: wasm_rt_dax_slow_check,        \
+)w2c_template"
+R"w2c_template(      const wasm_rt_memory_t*: wasm_rt_dax_slow_check,  \
+)w2c_template"
+R"w2c_template(      default: wasm_rt_dax_trap_shared)((mem), (addr), (len), (is_write))
+)w2c_template"
+R"w2c_template(
+#define MEM_RANGE_CHECK(mem, offset, len, is_write)                   \
+)w2c_template"
+R"w2c_template(  do {                                                                \
+)w2c_template"
+R"w2c_template(    uint64_t res = checked_add_u64((offset), (len));                  \
+)w2c_template"
+R"w2c_template(    if (UNLIKELY(res > (mem)->size))                                  \
+)w2c_template"
+R"w2c_template(      WASM_RT_DAX_DISPATCH((mem), (offset), (len), (is_write));       \
+)w2c_template"
+R"w2c_template(  } while (0)
+)w2c_template"
+R"w2c_template(#else
+)w2c_template"
+R"w2c_template(#define MEM_RANGE_CHECK(mem, offset, len, is_write) RANGE_CHECK(mem, offset, len)
+)w2c_template"
+R"w2c_template(#endif
+)w2c_template"
+R"w2c_template(
 #if WASM_RT_USE_SEGUE_FOR_THIS_MODULE && WASM_RT_SANITY_CHECKS
 )w2c_template"
 R"w2c_template(#include <stdio.h>
@@ -353,6 +521,89 @@ R"w2c_template(               (uint64_t)(a) > (mem)->size -                     
 R"w2c_template(                   ((uint64_t)(off) + (uint64_t)sizeof(t))))          \
 )w2c_template"
 R"w2c_template(    TRAP(OOB);
+)w2c_template"
+R"w2c_template(#endif
+)w2c_template"
+R"w2c_template(
+#ifdef WASM_RT_DAX
+)w2c_template"
+R"w2c_template(#if WASM_RT_USE_LOCAL_MEMORY_BASE_SIZE_FOR_THIS_MODULE
+)w2c_template"
+R"w2c_template(#define MEMCHECK_GENERAL_RW(mem, local_memory_size, a, t, is_write)         \
+)w2c_template"
+R"w2c_template(  WASM_RT_CHECK_BASE(mem);                                                  \
+)w2c_template"
+R"w2c_template(  if (UNLIKELY((uint64_t)sizeof(t) > (local_memory_size) ||                 \
+)w2c_template"
+R"w2c_template(               (uint64_t)(a) > (local_memory_size) - (uint64_t)sizeof(t)))  \
+)w2c_template"
+R"w2c_template(    WASM_RT_DAX_DISPATCH((mem), (uint64_t)(a), (uint64_t)sizeof(t),         \
+)w2c_template"
+R"w2c_template(                         (is_write));
+)w2c_template"
+R"w2c_template(#define MEMCHECK_GENERAL_OFF_RW(mem, local_memory_size, a, off, t, is_write) \
+)w2c_template"
+R"w2c_template(  WASM_RT_CHECK_BASE(mem);                                                   \
+)w2c_template"
+R"w2c_template(  if (UNLIKELY((uint64_t)(off) > UINT64_MAX - (uint64_t)sizeof(t) ||         \
+)w2c_template"
+R"w2c_template(               (uint64_t)(off) + (uint64_t)sizeof(t) > (local_memory_size) || \
+)w2c_template"
+R"w2c_template(               (uint64_t)(a) > (local_memory_size) -                         \
+)w2c_template"
+R"w2c_template(                   ((uint64_t)(off) + (uint64_t)sizeof(t)))) {               \
+)w2c_template"
+R"w2c_template(    if (UNLIKELY((uint64_t)(a) > UINT64_MAX - (uint64_t)(off)))              \
+)w2c_template"
+R"w2c_template(      TRAP(OOB);                                                             \
+)w2c_template"
+R"w2c_template(    WASM_RT_DAX_DISPATCH((mem), (uint64_t)(a) + (uint64_t)(off),             \
+)w2c_template"
+R"w2c_template(                         (uint64_t)sizeof(t), (is_write));                   \
+)w2c_template"
+R"w2c_template(  }
+)w2c_template"
+R"w2c_template(#else
+)w2c_template"
+R"w2c_template(#define MEMCHECK_GENERAL_RW(mem, local_memory_size, a, t, is_write) \
+)w2c_template"
+R"w2c_template(  WASM_RT_CHECK_BASE(mem);                                          \
+)w2c_template"
+R"w2c_template(  MEM_RANGE_CHECK((mem), (uint64_t)(a), (uint64_t)sizeof(t), (is_write));
+)w2c_template"
+R"w2c_template(#define MEMCHECK_GENERAL_OFF_RW(mem, local_memory_size, a, off, t, is_write) \
+)w2c_template"
+R"w2c_template(  WASM_RT_CHECK_BASE(mem);                                                   \
+)w2c_template"
+R"w2c_template(  if (UNLIKELY((uint64_t)(off) > UINT64_MAX - (uint64_t)sizeof(t) ||         \
+)w2c_template"
+R"w2c_template(               (uint64_t)(off) + (uint64_t)sizeof(t) > (mem)->size ||        \
+)w2c_template"
+R"w2c_template(               (uint64_t)(a) > (mem)->size -                                 \
+)w2c_template"
+R"w2c_template(                   ((uint64_t)(off) + (uint64_t)sizeof(t)))) {               \
+)w2c_template"
+R"w2c_template(    if (UNLIKELY((uint64_t)(a) > UINT64_MAX - (uint64_t)(off)))              \
+)w2c_template"
+R"w2c_template(      TRAP(OOB);                                                             \
+)w2c_template"
+R"w2c_template(    WASM_RT_DAX_DISPATCH((mem), (uint64_t)(a) + (uint64_t)(off),             \
+)w2c_template"
+R"w2c_template(                         (uint64_t)sizeof(t), (is_write));                   \
+)w2c_template"
+R"w2c_template(  }
+)w2c_template"
+R"w2c_template(#endif
+)w2c_template"
+R"w2c_template(#else
+)w2c_template"
+R"w2c_template(#define MEMCHECK_GENERAL_RW(mem, local_memory_size, a, t, is_write) \
+)w2c_template"
+R"w2c_template(  MEMCHECK_GENERAL(mem, local_memory_size, a, t)
+)w2c_template"
+R"w2c_template(#define MEMCHECK_GENERAL_OFF_RW(mem, local_memory_size, a, off, t, is_write) \
+)w2c_template"
+R"w2c_template(  MEMCHECK_GENERAL_OFF(mem, local_memory_size, a, off, t)
 )w2c_template"
 R"w2c_template(#endif
 )w2c_template"
@@ -503,18 +754,20 @@ R"w2c_template(  wasm_rt_memcpy(dest, src, n);
 R"w2c_template(}
 )w2c_template"
 R"w2c_template(
-#define LOAD_DATA(m, o, i, s)      \
+#define LOAD_DATA(m, o, i, s)         \
 )w2c_template"
-R"w2c_template(  do {                             \
+R"w2c_template(  do {                                \
 )w2c_template"
-R"w2c_template(    RANGE_CHECK((&m), o, s);       \
+R"w2c_template(    MEM_RANGE_CHECK((&m), o, s, true);\
 )w2c_template"
-R"w2c_template(    load_data(&(m).data[o], i, s); \
+R"w2c_template(    load_data(&(m).data[o], i, s);    \
 )w2c_template"
 R"w2c_template(  } while (0)
 )w2c_template"
 R"w2c_template(
-#define DEF_MEM_CHECKS0(name, shared, mem_type, ret_kw, return_type)          \
+#define DEF_MEM_CHECKS0_RW(name, shared, mem_type, ret_kw, return_type,       \
+)w2c_template"
+R"w2c_template(                           is_write)                                          \
 )w2c_template"
 R"w2c_template(  static inline return_type name##_default32(                                 \
 )w2c_template"
@@ -536,7 +789,9 @@ R"w2c_template(                                 uint64_t wasm_rt_local_memory_si
 )w2c_template"
 R"w2c_template(                                 wasm_rt##shared##memory_t* mem, u64 addr) {  \
 )w2c_template"
-R"w2c_template(    MEMCHECK_GENERAL(mem, wasm_rt_local_memory_size, addr, mem_type);         \
+R"w2c_template(    MEMCHECK_GENERAL_RW(mem, wasm_rt_local_memory_size, addr, mem_type,       \
+)w2c_template"
+R"w2c_template(                        is_write);                                            \
 )w2c_template"
 R"w2c_template(    ret_kw name##_unchecked(wasm_rt_local_memory_base, mem, addr);            \
 )w2c_template"
@@ -550,18 +805,23 @@ R"w2c_template(      uint64_t wasm_rt_local_memory_size, wasm_rt##shared##memory
 )w2c_template"
 R"w2c_template(      u64 addr, u64 offset) {                                                 \
 )w2c_template"
-R"w2c_template(    MEMCHECK_GENERAL_OFF(mem, wasm_rt_local_memory_size, addr, offset,        \
+R"w2c_template(    MEMCHECK_GENERAL_OFF_RW(mem, wasm_rt_local_memory_size, addr, offset,     \
 )w2c_template"
-R"w2c_template(                         mem_type);                                           \
+R"w2c_template(                            mem_type, is_write);                              \
 )w2c_template"
 R"w2c_template(    ret_kw name##_unchecked(wasm_rt_local_memory_base, mem, addr + offset);   \
 )w2c_template"
 R"w2c_template(  }
 )w2c_template"
 R"w2c_template(
-#define DEF_MEM_CHECKS1(name, shared, mem_type, ret_kw, return_type,        \
+#define DEF_MEM_CHECKS0(name, shared, mem_type, ret_kw, return_type) \
 )w2c_template"
-R"w2c_template(                        val_type1)                                          \
+R"w2c_template(  DEF_MEM_CHECKS0_RW(name, shared, mem_type, ret_kw, return_type, false)
+)w2c_template"
+R"w2c_template(
+#define DEF_MEM_CHECKS1_RW(name, shared, mem_type, ret_kw, return_type,     \
+)w2c_template"
+R"w2c_template(                           val_type1, is_write)                             \
 )w2c_template"
 R"w2c_template(  static inline return_type name##_default32(                               \
 )w2c_template"
@@ -585,7 +845,9 @@ R"w2c_template(                                 wasm_rt##shared##memory_t* mem, 
 )w2c_template"
 R"w2c_template(                                 val_type1 val1) {                          \
 )w2c_template"
-R"w2c_template(    MEMCHECK_GENERAL(mem, wasm_rt_local_memory_size, addr, mem_type);       \
+R"w2c_template(    MEMCHECK_GENERAL_RW(mem, wasm_rt_local_memory_size, addr, mem_type,     \
+)w2c_template"
+R"w2c_template(                        is_write);                                          \
 )w2c_template"
 R"w2c_template(    ret_kw name##_unchecked(wasm_rt_local_memory_base, mem, addr, val1);    \
 )w2c_template"
@@ -599,15 +861,22 @@ R"w2c_template(      uint64_t wasm_rt_local_memory_size, wasm_rt##shared##memory
 )w2c_template"
 R"w2c_template(      u64 addr, u64 offset, val_type1 val1) {                               \
 )w2c_template"
-R"w2c_template(    MEMCHECK_GENERAL_OFF(mem, wasm_rt_local_memory_size, addr, offset,      \
+R"w2c_template(    MEMCHECK_GENERAL_OFF_RW(mem, wasm_rt_local_memory_size, addr, offset,   \
 )w2c_template"
-R"w2c_template(                         mem_type);                                         \
+R"w2c_template(                            mem_type, is_write);                            \
 )w2c_template"
 R"w2c_template(    ret_kw name##_unchecked(wasm_rt_local_memory_base, mem, addr + offset,  \
 )w2c_template"
 R"w2c_template(                            val1);                                          \
 )w2c_template"
 R"w2c_template(  }
+)w2c_template"
+R"w2c_template(
+#define DEF_MEM_CHECKS1(name, shared, mem_type, ret_kw, return_type, \
+)w2c_template"
+R"w2c_template(                        val_type1)                                   \
+)w2c_template"
+R"w2c_template(  DEF_MEM_CHECKS1_RW(name, shared, mem_type, ret_kw, return_type, val_type1, true)
 )w2c_template"
 R"w2c_template(
 #define DEF_MEM_CHECKS2(name, shared, mem_type, ret_kw, return_type,           \
@@ -636,7 +905,7 @@ R"w2c_template(                                 wasm_rt##shared##memory_t* mem, 
 )w2c_template"
 R"w2c_template(                                 val_type1 val1, val_type2 val2) {             \
 )w2c_template"
-R"w2c_template(    MEMCHECK_GENERAL(mem, wasm_rt_local_memory_size, addr, mem_type);          \
+R"w2c_template(    MEMCHECK_GENERAL_RW(mem, wasm_rt_local_memory_size, addr, mem_type, true); \
 )w2c_template"
 R"w2c_template(    ret_kw name##_unchecked(wasm_rt_local_memory_base, mem, addr, val1, val2); \
 )w2c_template"
@@ -650,9 +919,9 @@ R"w2c_template(      uint64_t wasm_rt_local_memory_size, wasm_rt##shared##memory
 )w2c_template"
 R"w2c_template(      u64 addr, u64 offset, val_type1 val1, val_type2 val2) {                  \
 )w2c_template"
-R"w2c_template(    MEMCHECK_GENERAL_OFF(mem, wasm_rt_local_memory_size, addr, offset,         \
+R"w2c_template(    MEMCHECK_GENERAL_OFF_RW(mem, wasm_rt_local_memory_size, addr, offset,      \
 )w2c_template"
-R"w2c_template(                         mem_type);                                            \
+R"w2c_template(                            mem_type, true);                                   \
 )w2c_template"
 R"w2c_template(    ret_kw name##_unchecked(wasm_rt_local_memory_base, mem, addr + offset,     \
 )w2c_template"
@@ -1374,7 +1643,7 @@ R"w2c_template(}
 R"w2c_template(
 static inline void memory_fill(wasm_rt_memory_t* mem, u64 d, u32 val, u64 n) {
 )w2c_template"
-R"w2c_template(  RANGE_CHECK(mem, d, n);
+R"w2c_template(  MEM_RANGE_CHECK(mem, d, n, true);
 )w2c_template"
 R"w2c_template(  memset(&mem->data[d], val, n);
 )w2c_template"
@@ -1391,9 +1660,9 @@ R"w2c_template(                               u64 src_addr,
 )w2c_template"
 R"w2c_template(                               u64 n) {
 )w2c_template"
-R"w2c_template(  RANGE_CHECK(dest, dest_addr, n);
+R"w2c_template(  MEM_RANGE_CHECK(dest, dest_addr, n, true);
 )w2c_template"
-R"w2c_template(  RANGE_CHECK(src, src_addr, n);
+R"w2c_template(  MEM_RANGE_CHECK(src, src_addr, n, false);
 )w2c_template"
 R"w2c_template(  memmove(&dest->data[dest_addr], &src->data[src_addr], n);
 )w2c_template"

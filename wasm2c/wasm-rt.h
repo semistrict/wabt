@@ -491,6 +491,14 @@ typedef void* wasm_rt_externref_t;
 /** Default (null) value of an externref */
 #define wasm_rt_externref_null_value ((wasm_rt_externref_t){NULL})
 
+#ifdef WASM_RT_DAX
+/** Host demand-fault callback for memory64 DAX windows (addr >= dax_ram_limit). */
+typedef void (*wasm_rt_dax_fault_cb_t)(void* ctx,
+                                       uint64_t dax_offset,
+                                       uint32_t access_size,
+                                       bool is_write);
+#endif
+
 /** A Memory object. */
 typedef struct {
   /** The linear memory data, with a byte length of `size`. */
@@ -506,6 +514,19 @@ typedef struct {
   uint64_t size;
   /** Is this memory indexed by u64 (as opposed to default u32) */
   bool is64;
+#ifdef WASM_RT_DAX
+  uint64_t dax_ram_limit;
+  uint64_t dax_total_size;
+  uint8_t* dax_state_table;
+  size_t dax_state_table_len;
+  uint32_t* dax_dirty_list;
+  uint32_t* dax_dirty_count;
+  uint32_t dax_dirty_cap;
+  wasm_rt_dax_fault_cb_t dax_fault_cb;
+  void* dax_fault_ctx;
+  bool dax_fast_wp_dirty_list;
+  bool dax_read_only;
+#endif
 } wasm_rt_memory_t;
 
 #ifdef WASM_RT_C11_AVAILABLE
