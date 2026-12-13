@@ -140,6 +140,7 @@ void MEMORY_API_NAME(wasm_rt_allocate_memory)(MEMORY_TYPE* memory,
     }
     memory->data = (MEMORY_CELL_TYPE)addr;
     memory->mmap_size = mmap_size;
+    wasm_rt_global_memory_base = addr;
     return;
   }
 #endif
@@ -149,6 +150,9 @@ void MEMORY_API_NAME(wasm_rt_allocate_memory)(MEMORY_TYPE* memory,
   if (byte_length != 0 && !memory->data) {
     abort();
   }
+#ifdef WASM_RT_MEM_OPS_SHARED
+  wasm_rt_global_memory_base = (uint8_t*)memory->data;
+#endif
 }
 
 // Returns 0 on success
@@ -170,8 +174,15 @@ static int MEMORY_API_NAME(expand_data_allocation)(MEMORY_TYPE* memory,
       return -1;
     }
 #ifdef WASM_RT_MEM_OPS_SHARED
-    if (memory->mmap_size != 0 && commit_end > memory->mmap_size) {
-      return -1;
+    if (memory->mmap_size != 0) {
+      const uint64_t kGuardBytes = 64ULL * 1024ULL * 1024ULL;
+      const uint64_t usable_limit =
+          (memory->is64 && memory->mmap_size > kGuardBytes)
+              ? (memory->mmap_size - kGuardBytes)
+              : memory->mmap_size;
+      if (commit_end > usable_limit) {
+        return -1;
+      }
     }
 #endif
     // Expanded allocation sits on the same page. No change needed.

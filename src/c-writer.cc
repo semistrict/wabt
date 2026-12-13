@@ -2674,12 +2674,32 @@ void CWriter::WriteLocalMemoryBaseSizeDeclaration() {
           ")->size;", Newline());
   } else if (IsSingleSharedMemory64()) {
     const Memory* memory = module_->memories[0];
+    NonIndented([&] {
+      Write("#if defined(WASM_RT_SINGLE_GLOBAL_MEM_BASE) && "
+            "WASM_RT_SINGLE_GLOBAL_MEM_BASE",
+            Newline());
+    });
+    Write("uint8_t* __restrict__ const wasm_rt_local_memory_base = "
+          "wasm_rt_global_memory_base;",
+          Newline());
+    NonIndented([&] { Write("#else", Newline()); });
     Write("uint8_t* __restrict__ const wasm_rt_local_memory_base = (uint8_t*)(",
           ExternalInstancePtr(ModuleFieldType::Memory, memory->name),
-          ")->data;", Newline(),
-          "uint64_t wasm_rt_local_memory_size = (",
+          ")->data;", Newline());
+    NonIndented([&] { Write("#endif", Newline()); });
+    NonIndented([&] {
+      Write("#if defined(WASM_RT_MEM64_VIRTUAL_GUARD) && "
+            "WASM_RT_MEM64_VIRTUAL_GUARD && WASM_RT_MEMCHECK_GUARD_PAGES",
+            Newline());
+    });
+    Write("const uint64_t wasm_rt_local_memory_size = "
+          "WASM_RT_MEM64_VIRTUAL_SIZE;",
+          Newline());
+    NonIndented([&] { Write("#else", Newline()); });
+    Write("uint64_t wasm_rt_local_memory_size = (",
           ExternalInstancePtr(ModuleFieldType::Memory, memory->name),
           ")->size;", Newline());
+    NonIndented([&] { Write("#endif", Newline()); });
   } else {
     Write("uint8_t* const wasm_rt_local_memory_base = ");
     if (IsSingleUnsharedDefault32Memory()) {
@@ -2725,7 +2745,12 @@ void CWriter::RefreshLocalMemorySize() {
     NonIndented([&] { Write("#endif", Newline()); });
   } else if (IsSingleSharedMemory64()) {
     Memory* memory = module_->memories[0];
-    NonIndented([&] { Write("#if !WASM_RT_FIXED_MEMORY_SIZE", Newline()); });
+    NonIndented([&] {
+      Write("#if !WASM_RT_FIXED_MEMORY_SIZE && "
+            "!(defined(WASM_RT_MEM64_VIRTUAL_GUARD) && "
+            "WASM_RT_MEM64_VIRTUAL_GUARD && WASM_RT_MEMCHECK_GUARD_PAGES)",
+            Newline());
+    });
     Write("wasm_rt_local_memory_size = (",
           ExternalInstancePtr(ModuleFieldType::Memory, memory->name),
           ")->size;", Newline());

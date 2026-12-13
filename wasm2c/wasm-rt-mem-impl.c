@@ -202,14 +202,29 @@ static uint64_t get_mmap_size_for_memory32(uint64_t max_pages,
   return round_up_to_os_page_size(max_size);
 }
 
+uint8_t* wasm_rt_global_memory_base = NULL;
+
+#ifndef WASM_RT_MEM64_VIRTUAL_SIZE
+#define WASM_RT_MEM64_VIRTUAL_SIZE (16ULL * 1024ULL * 1024ULL * 1024ULL)
+#endif
+
 static uint64_t get_mmap_size_for_shared_memory64(uint64_t initial_bytes,
                                                   uint64_t max_pages,
                                                   uint32_t page_size) {
-  const uint64_t kMaxReserve = 16ULL * 1024ULL * 1024ULL * 1024ULL;
+  const uint64_t kMaxReserve = WASM_RT_MEM64_VIRTUAL_SIZE;
   // Always reserve >=64 MiB of trailing PROT_NONE guard space so memory64
-  // constant-offset bounds checks can collapse to a single `addr >= size` check
-  // with hardware guard-page enforcement for [size, size + 64 MiB).
+  // constant-offset bounds checks can collapse to a single check
+  // with hardware guard-page enforcement for [size, reserve + 64 MiB).
   const uint64_t kGuardBytes = 64ULL * 1024ULL * 1024ULL;
+#if defined(WASM_RT_MEM64_VIRTUAL_GUARD) && WASM_RT_MEM64_VIRTUAL_GUARD && \
+    WASM_RT_MEMCHECK_GUARD_PAGES
+  if (initial_bytes > kMaxReserve) {
+    return 0;
+  }
+  (void)max_pages;
+  (void)page_size;
+  return round_up_to_os_page_size(kMaxReserve + kGuardBytes);
+#else
   uint64_t reserve = initial_bytes;
   if (max_pages != 0) {
     uint64_t max_bytes = 0;
@@ -229,6 +244,7 @@ static uint64_t get_mmap_size_for_shared_memory64(uint64_t initial_bytes,
     reserve = initial_bytes;
   }
   return round_up_to_os_page_size(reserve + kGuardBytes);
+#endif
 }
 
 #endif /* WASM_RT_USE_MMAP */

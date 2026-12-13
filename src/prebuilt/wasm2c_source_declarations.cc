@@ -480,6 +480,18 @@ R"w2c_template(#define WASM_RT_MEM64_GUARD_SIZE (64ULL * 1024ULL * 1024ULL)
 )w2c_template"
 R"w2c_template(#endif
 )w2c_template"
+R"w2c_template(#ifndef WASM_RT_MEM64_VIRTUAL_SIZE
+)w2c_template"
+R"w2c_template(#define WASM_RT_MEM64_VIRTUAL_SIZE (16ULL * 1024ULL * 1024ULL * 1024ULL)
+)w2c_template"
+R"w2c_template(#endif
+)w2c_template"
+R"w2c_template(#if defined(WASM_RT_SINGLE_GLOBAL_MEM_BASE) && WASM_RT_SINGLE_GLOBAL_MEM_BASE
+)w2c_template"
+R"w2c_template(extern uint8_t* wasm_rt_global_memory_base;
+)w2c_template"
+R"w2c_template(#endif
+)w2c_template"
 R"w2c_template(
 #if WASM_RT_USE_LOCAL_MEMORY_BASE_SIZE_FOR_THIS_MODULE && \
 )w2c_template"

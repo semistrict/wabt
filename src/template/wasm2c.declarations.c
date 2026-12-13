@@ -251,6 +251,12 @@ static inline void wasm_rt_dax_trap_shared(const void* mem,
 #ifndef WASM_RT_MEM64_GUARD_SIZE
 #define WASM_RT_MEM64_GUARD_SIZE (64ULL * 1024ULL * 1024ULL)
 #endif
+#ifndef WASM_RT_MEM64_VIRTUAL_SIZE
+#define WASM_RT_MEM64_VIRTUAL_SIZE (16ULL * 1024ULL * 1024ULL * 1024ULL)
+#endif
+#if defined(WASM_RT_SINGLE_GLOBAL_MEM_BASE) && WASM_RT_SINGLE_GLOBAL_MEM_BASE
+extern uint8_t* wasm_rt_global_memory_base;
+#endif
 
 #if WASM_RT_USE_LOCAL_MEMORY_BASE_SIZE_FOR_THIS_MODULE && \
     defined(WASM_RT_MEM64_GUARD_PAGES) && WASM_RT_MEM64_GUARD_PAGES && \
