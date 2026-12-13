@@ -555,6 +555,8 @@ typedef struct {
   uint64_t size;
   /** Is this memory indexed by u64 (as opposed to default u32) */
   bool is64;
+  /** Reserved mmap length in bytes (0 if heap-allocated). */
+  uint64_t mmap_size;
   /** Lock used to ensure operations such as memory grow are threadsafe */
   WASM_RT_MUTEX mem_lock;
 } wasm_rt_shared_memory_t;
@@ -719,6 +721,32 @@ uint64_t wasm_rt_grow_memory_shared(wasm_rt_shared_memory_t*, uint64_t pages);
 
 /** Shared memory version of wasm_rt_free_memory */
 void wasm_rt_free_memory_shared(wasm_rt_shared_memory_t*);
+
+/**
+ * Cross-process/cross-thread futex wait/notify for Wasm shared memory.
+ * Wait returns 0 (ok/woken), 1 (not-equal), or 2 (timed-out).
+ */
+uint32_t wasm_rt_atomic_wait32(wasm_rt_shared_memory_t* memory,
+                               uint64_t addr,
+                               uint32_t expected,
+                               int64_t timeout_ns);
+uint32_t wasm_rt_atomic_wait64(wasm_rt_shared_memory_t* memory,
+                               uint64_t addr,
+                               uint64_t expected,
+                               int64_t timeout_ns);
+uint32_t wasm_rt_atomic_notify(wasm_rt_shared_memory_t* memory,
+                               uint64_t addr,
+                               uint32_t count);
+
+/**
+ * Remap a page-aligned subrange [cow_offset, cow_offset + cow_size) of a
+ * MAP_SHARED Wasm linear memory as MAP_PRIVATE (preserving existing bytes) so
+ * host fork() gives hardware copy-on-write over userland while keeping the
+ * rest of the linear memory MAP_SHARED. Returns 0 on success, -1 on error.
+ */
+int wasm_rt_configure_cow_region_shared(wasm_rt_shared_memory_t* memory,
+                                        uint64_t cow_offset,
+                                        uint64_t cow_size);
 #endif
 
 /**

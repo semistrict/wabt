@@ -36,6 +36,7 @@
 #define MEMORY_TYPE wasm_rt_memory_t
 #define MEMORY_API_NAME(name) name
 #define MEMORY_CELL_TYPE uint8_t*
+#define OS_MMAP_FUNC os_mmap
 #define MEMORY_LOCK_VAR_INIT(name)
 #define MEMORY_LOCK_AQUIRE(name)
 #define MEMORY_LOCK_RELEASE(name)
@@ -46,6 +47,7 @@
 #define MEMORY_TYPE wasm_rt_shared_memory_t
 #define MEMORY_API_NAME(name) name##_shared
 #define MEMORY_CELL_TYPE _Atomic volatile uint8_t*
+#define OS_MMAP_FUNC os_mmap_shared
 
 #if WASM_RT_USE_CRITICALSECTION
 #define MEMORY_LOCK_VAR_INIT(name) WIN_MEMORY_LOCK_VAR_INIT(name)
@@ -78,6 +80,9 @@ void MEMORY_API_NAME(wasm_rt_allocate_memory)(MEMORY_TYPE* memory,
   memory->max_pages = max_pages;
   memory->is64 = is64;
   memory->page_size = page_size;
+#ifdef WASM_RT_MEM_OPS_SHARED
+  memory->mmap_size = 0;
+#endif
   MEMORY_LOCK_VAR_INIT(memory->mem_lock);
 
 #if WASM_RT_USE_MMAP
@@ -87,7 +92,7 @@ void MEMORY_API_NAME(wasm_rt_allocate_memory)(MEMORY_TYPE* memory,
     if (mmap_size == 0 || !u64_fits_size_t(mmap_size)) {
       abort();
     }
-    uint8_t* addr = os_mmap(mmap_size);
+    uint8_t* addr = OS_MMAP_FUNC(mmap_size);
     if (!addr) {
       os_print_last_error("os_mmap failed.");
       abort();
@@ -104,8 +109,40 @@ void MEMORY_API_NAME(wasm_rt_allocate_memory)(MEMORY_TYPE* memory,
       abort();
     }
     memory->data = (MEMORY_CELL_TYPE)addr;
+#ifdef WASM_RT_MEM_OPS_SHARED
+    memory->mmap_size = mmap_size;
+#endif
     return;
   }
+#ifdef WASM_RT_MEM_OPS_SHARED
+  {
+    // Shared memory64: reserve MAP_SHARED VA space up front so memory->data
+    // stays stable across threads and shares across host fork() processes.
+    const uint64_t mmap_size = get_mmap_size_for_shared_memory64(
+        byte_length, memory->max_pages, memory->page_size);
+    if (mmap_size == 0 || !u64_fits_size_t(mmap_size)) {
+      abort();
+    }
+    uint8_t* addr = OS_MMAP_FUNC(mmap_size);
+    if (!addr) {
+      os_print_last_error("os_mmap_shared(memory64) failed.");
+      abort();
+    }
+    const uint64_t committed_size = round_up_to_os_page_size(byte_length);
+    if ((byte_length != 0 && committed_size == 0) ||
+        committed_size > mmap_size || !u64_fits_size_t(committed_size)) {
+      abort();
+    }
+    int ret = os_mprotect(addr, committed_size);
+    if (ret != 0) {
+      os_print_last_error("os_mprotect(memory64) failed.");
+      abort();
+    }
+    memory->data = (MEMORY_CELL_TYPE)addr;
+    memory->mmap_size = mmap_size;
+    return;
+  }
+#endif
 #endif
 
   memory->data = (MEMORY_CELL_TYPE)calloc(byte_length, 1);
@@ -120,7 +157,11 @@ static int MEMORY_API_NAME(expand_data_allocation)(MEMORY_TYPE* memory,
                                                    uint64_t new_size,
                                                    uint64_t delta_size) {
 #if WASM_RT_USE_MMAP
-  if (!memory->is64) {
+  if (!memory->is64
+#ifdef WASM_RT_MEM_OPS_SHARED
+      || memory->mmap_size != 0
+#endif
+  ) {
     const uint64_t old_commit_end = round_up_to_os_page_size(old_size);
     const uint64_t commit_end = round_up_to_os_page_size(new_size);
     // Safety check that all values make sense.
@@ -128,6 +169,11 @@ static int MEMORY_API_NAME(expand_data_allocation)(MEMORY_TYPE* memory,
         (new_size != 0 && commit_end == 0) || commit_end < old_commit_end) {
       return -1;
     }
+#ifdef WASM_RT_MEM_OPS_SHARED
+    if (memory->mmap_size != 0 && commit_end > memory->mmap_size) {
+      return -1;
+    }
+#endif
     // Expanded allocation sits on the same page. No change needed.
     if (commit_end == old_commit_end) {
       return 0;
@@ -192,6 +238,13 @@ uint64_t MEMORY_API_NAME(wasm_rt_grow_memory)(MEMORY_TYPE* memory,
 
 void MEMORY_API_NAME(wasm_rt_free_memory)(MEMORY_TYPE* memory) {
 #if WASM_RT_USE_MMAP
+#ifdef WASM_RT_MEM_OPS_SHARED
+  if (memory->mmap_size != 0) {
+    os_munmap((void*)memory->data, memory->mmap_size);  // ignore error
+    memory->mmap_size = 0;
+    return;
+  }
+#endif
   if (!memory->is64) {
     const uint64_t mmap_size =
         get_mmap_size_for_memory32(memory->max_pages, memory->page_size);
@@ -202,6 +255,7 @@ void MEMORY_API_NAME(wasm_rt_free_memory)(MEMORY_TYPE* memory) {
   free((void*)memory->data);
 }
 
+#undef OS_MMAP_FUNC
 #undef MEMORY_LOCK_RELEASE
 #undef MEMORY_LOCK_AQUIRE
 #undef MEMORY_LOCK_VAR_INIT

@@ -194,19 +194,17 @@ static bool os_has_altstack_installed() {
 
 /* These routines set up an altstack to handle SIGSEGV from stack overflow. */
 static void os_allocate_and_install_altstack(void) {
-  /* verify altstack not already allocated */
-  assert(!g_alt_stack &&
-         "wasm-rt error: tried to re-allocate thread-local alternate stack");
-
-  /* We could check and warn if an altstack is already installed, but some
-   * sanitizers install their own altstack, so this warning would fire
-   * spuriously and break the test outputs. */
-
-  /* allocate altstack */
-  g_alt_stack = malloc(SIGSTKSZ);
-  if (g_alt_stack == NULL) {
-    perror("malloc failed");
-    abort();
+  if (g_alt_stack != NULL) {
+    /* After fork(), the child inherits g_alt_stack but POSIX clears the active
+     * sigaltstack. Re-install it cleanly; fail only if already active. */
+    assert(!os_has_altstack_installed() &&
+           "wasm-rt error: tried to re-allocate thread-local alternate stack");
+  } else {
+    g_alt_stack = malloc(SIGSTKSZ);
+    if (g_alt_stack == NULL) {
+      perror("malloc failed");
+      abort();
+    }
   }
 
   /* install altstack */

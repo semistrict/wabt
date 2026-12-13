@@ -17,12 +17,24 @@
 #include "wasm-rt-impl.h"
 
 #include <assert.h>
+#include <errno.h>
+#include <limits.h>
 #include <stdio.h>
+#include <string.h>
 
 #ifdef _WIN32
 #include <windows.h>
 #else
 #include <sys/mman.h>
+#include <time.h>
+#include <unistd.h>
+#if defined(__APPLE__)
+#include <mach/mach_time.h>
+#include <os/os_sync_wait_on_address.h>
+#elif defined(__linux__)
+#include <linux/futex.h>
+#include <sys/syscall.h>
+#endif
 #endif
 
 #ifdef WASM_RT_GROW_FAILED_HANDLER
@@ -67,6 +79,10 @@ static void* os_mmap(size_t size) {
   return ret;
 }
 
+static void* os_mmap_shared(size_t size) {
+  return os_mmap(size);
+}
+
 static int os_munmap(void* addr, size_t size) {
   // Windows can only unmap the whole mapping
   (void)size; /* unused */
@@ -109,6 +125,15 @@ static void os_print_last_error(const char* msg) {
 static void* os_mmap(size_t size) {
   int map_prot = PROT_NONE;
   int map_flags = MAP_ANONYMOUS | MAP_PRIVATE;
+  uint8_t* addr = mmap(NULL, size, map_prot, map_flags, -1, 0);
+  if (addr == MAP_FAILED)
+    return NULL;
+  return addr;
+}
+
+static void* os_mmap_shared(size_t size) {
+  int map_prot = PROT_NONE;
+  int map_flags = MAP_ANONYMOUS | MAP_SHARED;
   uint8_t* addr = mmap(NULL, size, map_prot, map_flags, -1, 0);
   if (addr == MAP_FAILED)
     return NULL;
@@ -177,6 +202,28 @@ static uint64_t get_mmap_size_for_memory32(uint64_t max_pages,
   return round_up_to_os_page_size(max_size);
 }
 
+static uint64_t get_mmap_size_for_shared_memory64(uint64_t initial_bytes,
+                                                  uint64_t max_pages,
+                                                  uint32_t page_size) {
+  const uint64_t kMaxReserve = 16ULL * 1024ULL * 1024ULL * 1024ULL;
+  uint64_t reserve = initial_bytes;
+  if (max_pages != 0) {
+    uint64_t max_bytes = 0;
+    if (!u64_mult_overflow(max_pages, page_size, &max_bytes)) {
+      reserve = max_bytes;
+    } else {
+      reserve = kMaxReserve;
+    }
+  }
+  if (reserve > kMaxReserve) {
+    reserve = (initial_bytes > kMaxReserve) ? initial_bytes : kMaxReserve;
+  }
+  if (reserve < page_size) {
+    reserve = page_size;
+  }
+  return round_up_to_os_page_size(reserve);
+}
+
 #endif /* WASM_RT_USE_MMAP */
 
 // On 32-bit hosts a byte length can exceed SIZE_MAX, which calloc and realloc
@@ -204,3 +251,330 @@ static bool u64_fits_size_t(uint64_t size) {
 #undef WIN_MEMORY_LOCK_VAR_INIT
 #undef WIN_MEMORY_LOCK_AQUIRE
 #undef WIN_MEMORY_LOCK_RELEASE
+
+#ifdef WASM_RT_C11_AVAILABLE
+#include <stdatomic.h>
+
+static uint64_t wasm_rt_now_ns(void) {
+#if defined(__APPLE__)
+  static mach_timebase_info_data_t tb = {0, 0};
+  if (tb.denom == 0) {
+    mach_timebase_info(&tb);
+  }
+  return (uint64_t)((__uint128_t)mach_absolute_time() * tb.numer / tb.denom);
+#elif !defined(_WIN32)
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+#else
+  return 0;
+#endif
+}
+
+uint32_t wasm_rt_atomic_wait32(wasm_rt_shared_memory_t* memory,
+                               uint64_t addr,
+                               uint32_t expected,
+                               int64_t timeout_ns) {
+  if (!memory || !memory->data || addr > memory->size ||
+      memory->size - addr < sizeof(uint32_t)) {
+    wasm_rt_trap(WASM_RT_TRAP_OOB);
+  }
+  if ((addr & 3ULL) != 0) {
+    wasm_rt_trap(WASM_RT_TRAP_UNALIGNED);
+  }
+  _Atomic volatile uint32_t* ptr =
+      (_Atomic volatile uint32_t*)(memory->data + addr);
+  if (atomic_load(ptr) != expected) {
+    return 1; /* not-equal */
+  }
+  if (timeout_ns == 0) {
+    return 2; /* timed-out */
+  }
+#if defined(__APPLE__)
+  uint64_t deadline = (timeout_ns > 0) ? (wasm_rt_now_ns() + (uint64_t)timeout_ns) : 0;
+  for (;;) {
+    int rc;
+    if (timeout_ns < 0) {
+      rc = os_sync_wait_on_address((void*)ptr, expected, sizeof(uint32_t),
+                                   OS_SYNC_WAIT_ON_ADDRESS_SHARED);
+    } else {
+      uint64_t now = wasm_rt_now_ns();
+      if (now >= deadline) {
+        return 2;
+      }
+      rc = os_sync_wait_on_address_with_timeout(
+          (void*)ptr, expected, sizeof(uint32_t),
+          OS_SYNC_WAIT_ON_ADDRESS_SHARED, OS_CLOCK_MACH_ABSOLUTE_TIME,
+          deadline - now);
+    }
+    if (rc >= 0) {
+      return 0; /* ok */
+    }
+    if (errno == ETIMEDOUT) {
+      return 2;
+    }
+    if (errno == EINTR) {
+      if (atomic_load(ptr) != expected) {
+        return 0;
+      }
+      continue;
+    }
+    return (atomic_load(ptr) != expected) ? 1 : 0;
+  }
+#elif defined(__linux__)
+  uint64_t deadline = (timeout_ns > 0) ? (wasm_rt_now_ns() + (uint64_t)timeout_ns) : 0;
+  for (;;) {
+    struct timespec ts;
+    struct timespec* tsp = NULL;
+    if (timeout_ns > 0) {
+      uint64_t now = wasm_rt_now_ns();
+      if (now >= deadline) {
+        return 2;
+      }
+      uint64_t rem = deadline - now;
+      ts.tv_sec = (time_t)(rem / 1000000000ULL);
+      ts.tv_nsec = (long)(rem % 1000000000ULL);
+      tsp = &ts;
+    }
+    long rc = syscall(SYS_futex, (uint32_t*)ptr, FUTEX_WAIT, expected, tsp,
+                      NULL, 0);
+    if (rc == 0) {
+      return 0;
+    }
+    if (errno == EAGAIN) {
+      return 1;
+    }
+    if (errno == ETIMEDOUT) {
+      return 2;
+    }
+    if (errno == EINTR) {
+      continue;
+    }
+    return 0;
+  }
+#else
+  (void)timeout_ns;
+  return 2;
+#endif
+}
+
+uint32_t wasm_rt_atomic_wait64(wasm_rt_shared_memory_t* memory,
+                               uint64_t addr,
+                               uint64_t expected,
+                               int64_t timeout_ns) {
+  if (!memory || !memory->data || addr > memory->size ||
+      memory->size - addr < sizeof(uint64_t)) {
+    wasm_rt_trap(WASM_RT_TRAP_OOB);
+  }
+  if ((addr & 7ULL) != 0) {
+    wasm_rt_trap(WASM_RT_TRAP_UNALIGNED);
+  }
+  _Atomic volatile uint64_t* ptr =
+      (_Atomic volatile uint64_t*)(memory->data + addr);
+  if (atomic_load(ptr) != expected) {
+    return 1; /* not-equal */
+  }
+  if (timeout_ns == 0) {
+    return 2; /* timed-out */
+  }
+#if defined(__APPLE__)
+  uint64_t deadline = (timeout_ns > 0) ? (wasm_rt_now_ns() + (uint64_t)timeout_ns) : 0;
+  uint32_t expected_lo = (uint32_t)expected;
+  for (;;) {
+    if (atomic_load(ptr) != expected) {
+      return 1;
+    }
+    int rc;
+    if (timeout_ns < 0) {
+      rc = os_sync_wait_on_address((void*)ptr, expected_lo, sizeof(uint32_t),
+                                   OS_SYNC_WAIT_ON_ADDRESS_SHARED);
+    } else {
+      uint64_t now = wasm_rt_now_ns();
+      if (now >= deadline) {
+        return 2;
+      }
+      rc = os_sync_wait_on_address_with_timeout(
+          (void*)ptr, expected_lo, sizeof(uint32_t),
+          OS_SYNC_WAIT_ON_ADDRESS_SHARED, OS_CLOCK_MACH_ABSOLUTE_TIME,
+          deadline - now);
+    }
+    if (rc >= 0) {
+      return 0;
+    }
+    if (errno == ETIMEDOUT) {
+      return 2;
+    }
+    if (errno == EINTR) {
+      if (atomic_load(ptr) != expected) {
+        return 0;
+      }
+      continue;
+    }
+    if (atomic_load(ptr) != expected) {
+      return 1;
+    }
+    return 0;
+  }
+#elif defined(__linux__)
+  uint64_t deadline = (timeout_ns > 0) ? (wasm_rt_now_ns() + (uint64_t)timeout_ns) : 0;
+  uint32_t expected_lo = (uint32_t)expected;
+  for (;;) {
+    if (atomic_load(ptr) != expected) {
+      return 1;
+    }
+    struct timespec ts;
+    struct timespec* tsp = NULL;
+    if (timeout_ns > 0) {
+      uint64_t now = wasm_rt_now_ns();
+      if (now >= deadline) {
+        return 2;
+      }
+      uint64_t rem = deadline - now;
+      ts.tv_sec = (time_t)(rem / 1000000000ULL);
+      ts.tv_nsec = (long)(rem % 1000000000ULL);
+      tsp = &ts;
+    }
+    long rc = syscall(SYS_futex, (uint32_t*)ptr, FUTEX_WAIT, expected_lo, tsp,
+                      NULL, 0);
+    if (rc == 0) {
+      return 0;
+    }
+    if (errno == EAGAIN) {
+      if (atomic_load(ptr) != expected) {
+        return 1;
+      }
+      continue;
+    }
+    if (errno == ETIMEDOUT) {
+      return 2;
+    }
+    if (errno == EINTR) {
+      continue;
+    }
+    return 0;
+  }
+#else
+  (void)timeout_ns;
+  return 2;
+#endif
+}
+
+uint32_t wasm_rt_atomic_notify(wasm_rt_shared_memory_t* memory,
+                               uint64_t addr,
+                               uint32_t count) {
+  if (!memory || !memory->data || addr > memory->size ||
+      memory->size - addr < sizeof(uint32_t)) {
+    wasm_rt_trap(WASM_RT_TRAP_OOB);
+  }
+  if ((addr & 3ULL) != 0) {
+    wasm_rt_trap(WASM_RT_TRAP_UNALIGNED);
+  }
+  if (count == 0) {
+    return 0;
+  }
+  void* ptr = (void*)(memory->data + addr);
+#if defined(__APPLE__)
+  if (count <= 64) {
+    uint32_t woken = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+      int rc = os_sync_wake_by_address_any(ptr, sizeof(uint32_t),
+                                           OS_SYNC_WAKE_BY_ADDRESS_SHARED);
+      if (rc == 0) {
+        woken++;
+      } else {
+        break;
+      }
+    }
+    return woken;
+  }
+  int rc = os_sync_wake_by_address_all(ptr, sizeof(uint32_t),
+                                       OS_SYNC_WAKE_BY_ADDRESS_SHARED);
+  return (rc == 0) ? count : 0;
+#elif defined(__linux__)
+  int n = (count > (uint32_t)INT_MAX) ? INT_MAX : (int)count;
+  long rc = syscall(SYS_futex, (uint32_t*)ptr, FUTEX_WAKE, n, NULL, NULL, 0);
+  return (rc > 0) ? (uint32_t)rc : 0;
+#else
+  return 0;
+#endif
+}
+
+int wasm_rt_configure_cow_region_shared(wasm_rt_shared_memory_t* memory,
+                                        uint64_t cow_offset,
+                                        uint64_t cow_size) {
+#if WASM_RT_USE_MMAP && !defined(_WIN32)
+  if (!memory || !memory->data || cow_size == 0) {
+    return -1;
+  }
+  if (cow_offset > memory->size || cow_size > memory->size - cow_offset) {
+    return -1;
+  }
+  if (!g_native_page_size || (cow_offset % g_native_page_size) != 0 ||
+      (cow_size % g_native_page_size) != 0) {
+    return -1;
+  }
+  uint8_t* base = (uint8_t*)memory->data;
+#if defined(__APPLE__)
+  /* On macOS XNU, splitting a materialized MAP_SHARED VM object via MAP_FIXED
+   * breaks cross-process ulock/os_sync_wait_on_address key matching across
+   * fork(). Re-map the shared prefix/suffix as fresh unsplit MAP_SHARED
+   * entries alongside the MAP_PRIVATE COW middle region. */
+  const uint64_t total = round_up_to_os_page_size(memory->size);
+  if (total == 0 || !u64_fits_size_t(total)) {
+    return -1;
+  }
+  uint8_t* saved = (uint8_t*)malloc((size_t)memory->size);
+  if (!saved) {
+    return -1;
+  }
+  memcpy(saved, base, (size_t)memory->size);
+  if (cow_offset > 0) {
+    if (mmap(base, (size_t)cow_offset, PROT_READ | PROT_WRITE,
+             MAP_SHARED | MAP_ANONYMOUS | MAP_FIXED, -1, 0) != (void*)base) {
+      free(saved);
+      return -1;
+    }
+  }
+  if (mmap(base + cow_offset, (size_t)cow_size, PROT_READ | PROT_WRITE,
+           MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) !=
+      (void*)(base + cow_offset)) {
+    free(saved);
+    return -1;
+  }
+  const uint64_t tail_off = cow_offset + cow_size;
+  if (tail_off < total) {
+    if (mmap(base + tail_off, (size_t)(total - tail_off), PROT_READ | PROT_WRITE,
+             MAP_SHARED | MAP_ANONYMOUS | MAP_FIXED, -1, 0) !=
+        (void*)(base + tail_off)) {
+      free(saved);
+      return -1;
+    }
+  }
+  memcpy(base, saved, (size_t)memory->size);
+  free(saved);
+  return 0;
+#else
+  uint8_t* target = base + cow_offset;
+  uint8_t* saved = (uint8_t*)malloc((size_t)cow_size);
+  if (!saved) {
+    return -1;
+  }
+  memcpy(saved, target, (size_t)cow_size);
+  void* mapped = mmap(target, (size_t)cow_size, PROT_READ | PROT_WRITE,
+                      MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+  if (mapped != (void*)target) {
+    free(saved);
+    return -1;
+  }
+  memcpy(target, saved, (size_t)cow_size);
+  free(saved);
+  return 0;
+#endif
+#else
+  (void)memory;
+  (void)cow_offset;
+  (void)cow_size;
+  return -1;
+#endif
+}
+#endif /* WASM_RT_C11_AVAILABLE */
