@@ -2679,11 +2679,11 @@ void CWriter::WriteLocalMemoryBaseSizeDeclaration() {
             "WASM_RT_SINGLE_GLOBAL_MEM_BASE",
             Newline());
     });
-    Write("uint8_t* __restrict__ const wasm_rt_local_memory_base = "
+    Write("uint8_t* const wasm_rt_local_memory_base = "
           "wasm_rt_global_memory_base;",
           Newline());
     NonIndented([&] { Write("#else", Newline()); });
-    Write("uint8_t* __restrict__ const wasm_rt_local_memory_base = (uint8_t*)(",
+    Write("uint8_t* const wasm_rt_local_memory_base = (uint8_t*)(",
           ExternalInstancePtr(ModuleFieldType::Memory, memory->name),
           ")->data;", Newline());
     NonIndented([&] { Write("#endif", Newline()); });
