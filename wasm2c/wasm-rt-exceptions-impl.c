@@ -26,7 +26,11 @@ static WASM_RT_THREAD_LOCAL wasm_rt_tag_t g_active_exception_tag;
 static WASM_RT_THREAD_LOCAL uint8_t g_active_exception[MAX_EXCEPTION_SIZE];
 static WASM_RT_THREAD_LOCAL uint32_t g_active_exception_size;
 
+#if defined(WASM_RT_SINGLE_THREAD_UNWIND) && WASM_RT_SINGLE_THREAD_UNWIND
+WASM_RT_UNWIND_TARGET* wasm_rt_global_unwind_target = NULL;
+#else
 static WASM_RT_THREAD_LOCAL wasm_rt_jmp_buf* g_unwind_target;
+#endif
 
 void wasm_rt_load_exception(const wasm_rt_tag_t tag,
                             uint32_t size,
@@ -44,9 +48,14 @@ void wasm_rt_load_exception(const wasm_rt_tag_t tag,
 }
 
 WASM_RT_NO_RETURN void wasm_rt_throw(void) {
+#if defined(WASM_RT_SINGLE_THREAD_UNWIND) && WASM_RT_SINGLE_THREAD_UNWIND
+  WASM_RT_LONGJMP(*wasm_rt_global_unwind_target, WASM_RT_TRAP_UNCAUGHT_EXCEPTION);
+#else
   WASM_RT_LONGJMP(*g_unwind_target, WASM_RT_TRAP_UNCAUGHT_EXCEPTION);
+#endif
 }
 
+#if !(defined(WASM_RT_SINGLE_THREAD_UNWIND) && WASM_RT_SINGLE_THREAD_UNWIND)
 WASM_RT_UNWIND_TARGET* wasm_rt_get_unwind_target(void) {
   return g_unwind_target;
 }
@@ -54,6 +63,7 @@ WASM_RT_UNWIND_TARGET* wasm_rt_get_unwind_target(void) {
 void wasm_rt_set_unwind_target(WASM_RT_UNWIND_TARGET* target) {
   g_unwind_target = target;
 }
+#endif
 
 wasm_rt_tag_t wasm_rt_exception_tag(void) {
   return g_active_exception_tag;

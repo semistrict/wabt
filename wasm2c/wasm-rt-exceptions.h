@@ -46,14 +46,22 @@ WASM_RT_NO_RETURN void wasm_rt_throw(void);
 #define WASM_RT_UNWIND_TARGET wasm_rt_jmp_buf
 
 /**
- * Get the current unwind target if an exception is thrown.
+ * Get/Set the current unwind target if an exception is thrown.
+ * When WASM_RT_SINGLE_THREAD_UNWIND is set (one Wasm execution thread per
+ * host process), use a plain global inline accessor instead of TLS lookups.
  */
+#if defined(WASM_RT_SINGLE_THREAD_UNWIND) && WASM_RT_SINGLE_THREAD_UNWIND
+extern WASM_RT_UNWIND_TARGET* wasm_rt_global_unwind_target;
+static inline WASM_RT_UNWIND_TARGET* wasm_rt_get_unwind_target(void) {
+  return wasm_rt_global_unwind_target;
+}
+static inline void wasm_rt_set_unwind_target(WASM_RT_UNWIND_TARGET* target) {
+  wasm_rt_global_unwind_target = target;
+}
+#else
 WASM_RT_UNWIND_TARGET* wasm_rt_get_unwind_target(void);
-
-/**
- * Set the unwind target if an exception is thrown.
- */
 void wasm_rt_set_unwind_target(WASM_RT_UNWIND_TARGET* target);
+#endif
 
 /**
  * Tag of the active exception.
