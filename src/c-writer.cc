@@ -2414,7 +2414,9 @@ void CWriter::WriteElemInitializerDecls() {
 }
 
 void CWriter::WriteFuncRefWrapper(const Func* func) {
-  const bool install_segue = !IsImport(func->name) && IsSingleUnsharedMemory();
+  const bool install_segue =
+      !IsImport(func->name) &&
+      (IsSingleUnsharedMemory() || IsSingleSharedMemory64());
   Write("static ", func->decl.sig.result_types, " ", WrapperRef(func->name));
   Write(install_segue ? "(void *raw_instance" : "(void *instance");
   if (func->GetNumParams() != 0) {
@@ -2443,7 +2445,12 @@ void CWriter::WriteFuncRefWrapper(const Func* func) {
   if (install_segue) {
     Write(target_module_name, "* instance = (", target_module_name,
           "*)raw_instance;", Newline());
-    NonIndented([&] { Write("#if WASM_RT_SEGUE_FREE_SEGMENT", Newline()); });
+    NonIndented([&] {
+      Write("#if WASM_RT_SEGUE_FREE_SEGMENT && "
+            "!(defined(WASM_RT_SINGLE_GLOBAL_MEM_BASE) && "
+            "WASM_RT_SINGLE_GLOBAL_MEM_BASE)",
+            Newline());
+    });
     InstallSegueBase(module_->memories[0], false /* save_old_value */);
     NonIndented([&] { Write("#endif", Newline()); });
     Write("return ", ExternalRef(ModuleFieldType::Func, func->name),
@@ -2858,7 +2865,7 @@ void CWriter::WriteExports(CWriterPhase kind) {
     switch (export_->kind) {
       case ExternalKind::Func: {
         Write(OpenBrace());
-        if (IsSingleUnsharedMemory()) {
+        if (IsSingleUnsharedMemory() || IsSingleSharedMemory64()) {
           InstallSegueBase(module_->memories[0], true /* save_old_value */);
         }
         auto num_results = func_->GetNumResults();
@@ -2877,7 +2884,7 @@ void CWriter::WriteExports(CWriterPhase kind) {
           Write("instance");
         }
         WriteParamSymbols(index_to_name);
-        if (IsSingleUnsharedMemory()) {
+        if (IsSingleUnsharedMemory() || IsSingleSharedMemory64()) {
           RestoreSegueBase();
         }
         if (num_results > 0) {
@@ -2981,7 +2988,7 @@ void CWriter::WriteInit() {
   }
   if (!module_->memories.empty()) {
     Write("init_memories(instance);", Newline());
-    if (IsSingleUnsharedMemory()) {
+    if (IsSingleUnsharedMemory() || IsSingleSharedMemory64()) {
       InstallSegueBase(module_->memories[0], true /* save_old_value */);
     }
   }
@@ -3005,7 +3012,7 @@ void CWriter::WriteInit() {
     Write(Newline());
   }
 
-  if (IsSingleUnsharedMemory()) {
+  if (IsSingleUnsharedMemory() || IsSingleSharedMemory64()) {
     RestoreSegueBase();
   }
   Write(CloseBrace(), Newline());
@@ -3406,8 +3413,13 @@ void CWriter::WriteTailCallee(const Func& func) {
   WriteTailCallAsserts(func.decl.sig);
   Write(ModuleInstanceTypeName(), "* instance = *instance_ptr;", Newline());
   WriteLocalMemoryBaseSizeDeclaration();
-  if (IsSingleUnsharedMemory()) {
-    NonIndented([&] { Write("#if WASM_RT_SEGUE_FREE_SEGMENT", Newline()); });
+  if (IsSingleUnsharedMemory() || IsSingleSharedMemory64()) {
+    NonIndented([&] {
+      Write("#if WASM_RT_SEGUE_FREE_SEGMENT && "
+            "!(defined(WASM_RT_SINGLE_GLOBAL_MEM_BASE) && "
+            "WASM_RT_SINGLE_GLOBAL_MEM_BASE)",
+            Newline());
+    });
     InstallSegueBase(module_->memories[0], false /* save_old_value */);
     NonIndented([&] { Write("#endif", Newline()); });
   }

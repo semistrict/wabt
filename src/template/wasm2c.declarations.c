@@ -1,9 +1,10 @@
 // We can only use Segue for this module if it uses a single unshared,
-// default-page 32-bit memory, or a single unshared, default-page 64-bit
-// memory when WASM_RT_SEGUE_FREE_SEGMENT is enabled.
+// default-page 32-bit memory, or a single (unshared or shared) default-page
+// 64-bit memory when WASM_RT_SEGUE_FREE_SEGMENT is enabled.
 #if WASM_RT_USE_SEGUE &&                                             \
     (IS_SINGLE_UNSHARED_DEFAULT32_MEMORY ||                          \
-     (IS_SINGLE_UNSHARED_MEMORY64 && WASM_RT_SEGUE_FREE_SEGMENT))
+     ((IS_SINGLE_UNSHARED_MEMORY64 || IS_SINGLE_SHARED_MEMORY64) &&  \
+      WASM_RT_SEGUE_FREE_SEGMENT))
 #define WASM_RT_USE_SEGUE_FOR_THIS_MODULE 1
 #else
 #define WASM_RT_USE_SEGUE_FOR_THIS_MODULE 0

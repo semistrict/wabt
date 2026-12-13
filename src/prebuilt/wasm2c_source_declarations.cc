@@ -1,14 +1,16 @@
 const char* s_source_declarations = R"w2c_template(// We can only use Segue for this module if it uses a single unshared,
 )w2c_template"
-R"w2c_template(// default-page 32-bit memory, or a single unshared, default-page 64-bit
+R"w2c_template(// default-page 32-bit memory, or a single (unshared or shared) default-page
 )w2c_template"
-R"w2c_template(// memory when WASM_RT_SEGUE_FREE_SEGMENT is enabled.
+R"w2c_template(// 64-bit memory when WASM_RT_SEGUE_FREE_SEGMENT is enabled.
 )w2c_template"
 R"w2c_template(#if WASM_RT_USE_SEGUE &&                                             \
 )w2c_template"
 R"w2c_template(    (IS_SINGLE_UNSHARED_DEFAULT32_MEMORY ||                          \
 )w2c_template"
-R"w2c_template(     (IS_SINGLE_UNSHARED_MEMORY64 && WASM_RT_SEGUE_FREE_SEGMENT))
+R"w2c_template(     ((IS_SINGLE_UNSHARED_MEMORY64 || IS_SINGLE_SHARED_MEMORY64) &&  \
+)w2c_template"
+R"w2c_template(      WASM_RT_SEGUE_FREE_SEGMENT))
 )w2c_template"
 R"w2c_template(#define WASM_RT_USE_SEGUE_FOR_THIS_MODULE 1
 )w2c_template"
