@@ -82,6 +82,7 @@ void MEMORY_API_NAME(wasm_rt_allocate_memory)(MEMORY_TYPE* memory,
   memory->page_size = page_size;
 #ifdef WASM_RT_MEM_OPS_SHARED
   memory->mmap_size = 0;
+  memory->ram_size = byte_length;
 #endif
   MEMORY_LOCK_VAR_INIT(memory->mem_lock);
 

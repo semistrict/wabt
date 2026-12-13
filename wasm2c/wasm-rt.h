@@ -557,6 +557,8 @@ typedef struct {
   bool is64;
   /** Reserved mmap length in bytes (0 if heap-allocated). */
   uint64_t mmap_size;
+  /** Committed guest RAM size in bytes (< DAX windows at >= 4 GiB). */
+  uint64_t ram_size;
   /** Lock used to ensure operations such as memory grow are threadsafe */
   WASM_RT_MUTEX mem_lock;
 } wasm_rt_shared_memory_t;
@@ -747,6 +749,19 @@ uint32_t wasm_rt_atomic_notify(wasm_rt_shared_memory_t* memory,
 int wasm_rt_configure_cow_region_shared(wasm_rt_shared_memory_t* memory,
                                         uint64_t cow_offset,
                                         uint64_t cow_size);
+
+/**
+ * Map a host file descriptor directly into the reserved memory64 linear space
+ * at [phys_base, phys_base + map_len) via MAP_SHARED | MAP_FIXED (zero-copy
+ * FS-DAX window). Updates memory->size/pages to cover phys_base + window_len
+ * while keeping memory->ram_size unchanged. Returns 0 on success, -1 on error.
+ */
+int wasm_rt_map_dax_shared(wasm_rt_shared_memory_t* memory,
+                           uint64_t phys_base,
+                           uint64_t map_len,
+                           uint64_t window_len,
+                           int fd,
+                           int ro);
 #endif
 
 /**

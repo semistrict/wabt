@@ -563,6 +563,32 @@ uint32_t wasm_rt_atomic_notify(wasm_rt_shared_memory_t* memory,
 #endif
 }
 
+static void copy_nonzero_pages(uint8_t* dst, const uint8_t* src, uint64_t len, size_t page_size) {
+  for (uint64_t off = 0; off < len; off += page_size) {
+    uint64_t chunk = (len - off < page_size) ? (len - off) : page_size;
+    const uint64_t* words = (const uint64_t*)(src + off);
+    size_t nwords = (size_t)(chunk / sizeof(uint64_t));
+    bool nonzero = false;
+    for (size_t w = 0; w < nwords; ++w) {
+      if (words[w] != 0) {
+        nonzero = true;
+        break;
+      }
+    }
+    if (!nonzero) {
+      for (size_t b = nwords * sizeof(uint64_t); b < (size_t)chunk; ++b) {
+        if (src[off + b] != 0) {
+          nonzero = true;
+          break;
+        }
+      }
+    }
+    if (nonzero) {
+      memcpy(dst + off, src + off, (size_t)chunk);
+    }
+  }
+}
+
 int wasm_rt_configure_cow_region_shared(wasm_rt_shared_memory_t* memory,
                                         uint64_t cow_offset,
                                         uint64_t cow_size) {
@@ -582,27 +608,38 @@ int wasm_rt_configure_cow_region_shared(wasm_rt_shared_memory_t* memory,
   /* On macOS XNU, splitting a materialized MAP_SHARED VM object via MAP_FIXED
    * breaks cross-process ulock/os_sync_wait_on_address key matching across
    * fork(). Re-map the shared prefix/suffix as fresh unsplit MAP_SHARED
-   * entries alongside the MAP_PRIVATE COW middle region. */
-  const uint64_t total = round_up_to_os_page_size(memory->size);
+   * entries alongside the MAP_PRIVATE COW middle region.
+   * Only touch guest RAM [0, ram_bytes) so any DAX file mappings at >= 4 GiB
+   * and the PROT_NONE gap between RAM and DAX remain untouched. */
+  const uint64_t ram_bytes =
+      (memory->ram_size != 0 && memory->ram_size <= memory->size)
+          ? memory->ram_size
+          : memory->size;
+  if (cow_offset > ram_bytes || cow_size > ram_bytes - cow_offset) {
+    return -1;
+  }
+  const uint64_t total = round_up_to_os_page_size(ram_bytes);
   if (total == 0 || !u64_fits_size_t(total)) {
     return -1;
   }
-  uint8_t* saved = (uint8_t*)malloc((size_t)memory->size);
-  if (!saved) {
+  uint8_t* saved = (uint8_t*)mmap(NULL, (size_t)ram_bytes,
+                                  PROT_READ | PROT_WRITE,
+                                  MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (saved == MAP_FAILED) {
     return -1;
   }
-  memcpy(saved, base, (size_t)memory->size);
+  memcpy(saved, base, (size_t)ram_bytes);
   if (cow_offset > 0) {
     if (mmap(base, (size_t)cow_offset, PROT_READ | PROT_WRITE,
              MAP_SHARED | MAP_ANONYMOUS | MAP_FIXED, -1, 0) != (void*)base) {
-      free(saved);
+      munmap(saved, (size_t)ram_bytes);
       return -1;
     }
   }
   if (mmap(base + cow_offset, (size_t)cow_size, PROT_READ | PROT_WRITE,
            MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) !=
       (void*)(base + cow_offset)) {
-    free(saved);
+    munmap(saved, (size_t)ram_bytes);
     return -1;
   }
   const uint64_t tail_off = cow_offset + cow_size;
@@ -610,34 +647,80 @@ int wasm_rt_configure_cow_region_shared(wasm_rt_shared_memory_t* memory,
     if (mmap(base + tail_off, (size_t)(total - tail_off), PROT_READ | PROT_WRITE,
              MAP_SHARED | MAP_ANONYMOUS | MAP_FIXED, -1, 0) !=
         (void*)(base + tail_off)) {
-      free(saved);
+      munmap(saved, (size_t)ram_bytes);
       return -1;
     }
   }
-  memcpy(base, saved, (size_t)memory->size);
-  free(saved);
+  copy_nonzero_pages(base, saved, ram_bytes, g_native_page_size);
+  munmap(saved, (size_t)ram_bytes);
   return 0;
 #else
   uint8_t* target = base + cow_offset;
-  uint8_t* saved = (uint8_t*)malloc((size_t)cow_size);
-  if (!saved) {
+  uint8_t* saved = (uint8_t*)mmap(NULL, (size_t)cow_size,
+                                  PROT_READ | PROT_WRITE,
+                                  MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (saved == MAP_FAILED) {
     return -1;
   }
   memcpy(saved, target, (size_t)cow_size);
   void* mapped = mmap(target, (size_t)cow_size, PROT_READ | PROT_WRITE,
                       MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
   if (mapped != (void*)target) {
-    free(saved);
+    munmap(saved, (size_t)cow_size);
     return -1;
   }
-  memcpy(target, saved, (size_t)cow_size);
-  free(saved);
+  copy_nonzero_pages(target, saved, cow_size, g_native_page_size);
+  munmap(saved, (size_t)cow_size);
   return 0;
 #endif
 #else
   (void)memory;
   (void)cow_offset;
   (void)cow_size;
+  return -1;
+#endif
+}
+
+int wasm_rt_map_dax_shared(wasm_rt_shared_memory_t* memory,
+                           uint64_t phys_base,
+                           uint64_t map_len,
+                           uint64_t window_len,
+                           int fd,
+                           int ro) {
+#if WASM_RT_USE_MMAP && !defined(_WIN32)
+  if (!memory || !memory->data || !memory->is64 || memory->mmap_size == 0) {
+    return -1;
+  }
+  if (map_len == 0 || map_len > window_len) {
+    return -1;
+  }
+  if (phys_base < memory->ram_size || phys_base > memory->mmap_size ||
+      window_len > memory->mmap_size - phys_base) {
+    return -1;
+  }
+  if (!g_native_page_size || (phys_base % g_native_page_size) != 0 ||
+      (map_len % g_native_page_size) != 0) {
+    return -1;
+  }
+  uint8_t* target = (uint8_t*)memory->data + phys_base;
+  int prot = PROT_READ | (ro ? 0 : PROT_WRITE);
+  void* mapped = mmap(target, (size_t)map_len, prot, MAP_SHARED | MAP_FIXED, fd, 0);
+  if (mapped != (void*)target) {
+    return -1;
+  }
+  uint64_t end = phys_base + window_len;
+  if (end > memory->size) {
+    memory->size = end;
+    memory->pages = end / memory->page_size;
+  }
+  return 0;
+#else
+  (void)memory;
+  (void)phys_base;
+  (void)map_len;
+  (void)window_len;
+  (void)fd;
+  (void)ro;
   return -1;
 #endif
 }

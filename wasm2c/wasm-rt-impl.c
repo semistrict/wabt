@@ -195,10 +195,11 @@ static bool os_has_altstack_installed() {
 /* These routines set up an altstack to handle SIGSEGV from stack overflow. */
 static void os_allocate_and_install_altstack(void) {
   if (g_alt_stack != NULL) {
-    /* After fork(), the child inherits g_alt_stack but POSIX clears the active
-     * sigaltstack. Re-install it cleanly; fail only if already active. */
-    assert(!os_has_altstack_installed() &&
-           "wasm-rt error: tried to re-allocate thread-local alternate stack");
+    /* After fork(): macOS clears sigaltstack while Linux inherits it.
+     * If already active, keep it; otherwise re-install g_alt_stack. */
+    if (os_has_altstack_installed()) {
+      return;
+    }
   } else {
     g_alt_stack = malloc(SIGSTKSZ);
     if (g_alt_stack == NULL) {
