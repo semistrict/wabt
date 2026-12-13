@@ -17,7 +17,9 @@ R"w2c_template(    TRAP(UNALIGNED);                     \
 R"w2c_template(  }
 )w2c_template"
 R"w2c_template(
-#if defined(WASM_RT_FAST_SHARED_MEM) && WASM_RT_FAST_SHARED_MEM
+#if defined(WASM_RT_FAST_SHARED_MEM) && WASM_RT_FAST_SHARED_MEM && \
+)w2c_template"
+R"w2c_template(    !WABT_BIG_ENDIAN
 )w2c_template"
 R"w2c_template(#define DEFINE_SHARED_LOAD(name, t1, atomic_type, t2, t3, force_read)         \
 )w2c_template"
@@ -25,17 +27,11 @@ R"w2c_template(  static inline t3 name##_unchecked(uint8_t* const wasm_rt_local_
 )w2c_template"
 R"w2c_template(                                    wasm_rt_shared_memory_t* mem, u64 addr) { \
 )w2c_template"
-R"w2c_template(    t1 result;                                                                \
+R"w2c_template(    t1 result = atomic_load_explicit(                                         \
 )w2c_template"
-R"w2c_template(    wasm_rt_memcpy(&result, MEM_ADDR_MEMOP(mem, addr), sizeof(t1));           \
+R"w2c_template(        (_Atomic t1*)MEM_ADDR_MEMOP(mem, addr), memory_order_relaxed);        \
 )w2c_template"
-R"w2c_template(    result = WASM_ADJUST_ENDIAN_##t1(result);                                 \
-)w2c_template"
-R"w2c_template(    t3 ret = (t3)(t2)result;                                                  \
-)w2c_template"
-R"w2c_template(    force_read(ret);                                                          \
-)w2c_template"
-R"w2c_template(    return ret;                                                               \
+R"w2c_template(    return (t3)(t2)result;                                                    \
 )w2c_template"
 R"w2c_template(  }                                                                           \
 )w2c_template"
@@ -131,7 +127,9 @@ R"w2c_template(DEFINE_SHARED_LOAD(i64_load32_s_shared, s32, u32, s64, u64, FORCE
 R"w2c_template(DEFINE_SHARED_LOAD(i64_load32_u_shared, u32, u32, u64, u64, FORCE_READ_INT)
 )w2c_template"
 R"w2c_template(
-#if defined(WASM_RT_FAST_SHARED_MEM) && WASM_RT_FAST_SHARED_MEM
+#if defined(WASM_RT_FAST_SHARED_MEM) && WASM_RT_FAST_SHARED_MEM && \
+)w2c_template"
+R"w2c_template(    !WABT_BIG_ENDIAN
 )w2c_template"
 R"w2c_template(#define DEFINE_SHARED_STORE(name, t1, atomic_type, t2)                        \
 )w2c_template"
@@ -143,9 +141,9 @@ R"w2c_template(      u64 addr, t2 value) {                                      
 )w2c_template"
 R"w2c_template(    t1 wrapped = (t1)value;                                                   \
 )w2c_template"
-R"w2c_template(    wrapped = WASM_ADJUST_ENDIAN_##t1(wrapped);                               \
+R"w2c_template(    atomic_store_explicit((_Atomic t1*)MEM_ADDR_MEMOP(mem, addr), wrapped,    \
 )w2c_template"
-R"w2c_template(    wasm_rt_memcpy(MEM_ADDR_MEMOP(mem, addr), &wrapped, sizeof(t1));          \
+R"w2c_template(                          memory_order_relaxed);                              \
 )w2c_template"
 R"w2c_template(  }                                                                           \
 )w2c_template"

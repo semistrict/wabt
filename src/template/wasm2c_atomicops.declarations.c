@@ -9,16 +9,14 @@
     TRAP(UNALIGNED);                     \
   }
 
-#if defined(WASM_RT_FAST_SHARED_MEM) && WASM_RT_FAST_SHARED_MEM
+#if defined(WASM_RT_FAST_SHARED_MEM) && WASM_RT_FAST_SHARED_MEM && \
+    !WABT_BIG_ENDIAN
 #define DEFINE_SHARED_LOAD(name, t1, atomic_type, t2, t3, force_read)         \
   static inline t3 name##_unchecked(uint8_t* const wasm_rt_local_memory_base, \
                                     wasm_rt_shared_memory_t* mem, u64 addr) { \
-    t1 result;                                                                \
-    wasm_rt_memcpy(&result, MEM_ADDR_MEMOP(mem, addr), sizeof(t1));           \
-    result = WASM_ADJUST_ENDIAN_##t1(result);                                 \
-    t3 ret = (t3)(t2)result;                                                  \
-    force_read(ret);                                                          \
-    return ret;                                                               \
+    t1 result = atomic_load_explicit(                                         \
+        (_Atomic t1*)MEM_ADDR_MEMOP(mem, addr), memory_order_relaxed);        \
+    return (t3)(t2)result;                                                    \
   }                                                                           \
   DEF_MEM_CHECKS0(name, _shared_, t1, return, t3)
 #elif !WABT_BIG_ENDIAN
@@ -67,14 +65,15 @@ DEFINE_SHARED_LOAD(i64_load16_u_shared, u16, u16, u64, u64, FORCE_READ_INT)
 DEFINE_SHARED_LOAD(i64_load32_s_shared, s32, u32, s64, u64, FORCE_READ_INT)
 DEFINE_SHARED_LOAD(i64_load32_u_shared, u32, u32, u64, u64, FORCE_READ_INT)
 
-#if defined(WASM_RT_FAST_SHARED_MEM) && WASM_RT_FAST_SHARED_MEM
+#if defined(WASM_RT_FAST_SHARED_MEM) && WASM_RT_FAST_SHARED_MEM && \
+    !WABT_BIG_ENDIAN
 #define DEFINE_SHARED_STORE(name, t1, atomic_type, t2)                        \
   static inline void name##_unchecked(                                        \
       uint8_t* const wasm_rt_local_memory_base, wasm_rt_shared_memory_t* mem, \
       u64 addr, t2 value) {                                                   \
     t1 wrapped = (t1)value;                                                   \
-    wrapped = WASM_ADJUST_ENDIAN_##t1(wrapped);                               \
-    wasm_rt_memcpy(MEM_ADDR_MEMOP(mem, addr), &wrapped, sizeof(t1));          \
+    atomic_store_explicit((_Atomic t1*)MEM_ADDR_MEMOP(mem, addr), wrapped,    \
+                          memory_order_relaxed);                              \
   }                                                                           \
   DEF_MEM_CHECKS1(name, _shared_, t1, , void, t2)
 #elif !WABT_BIG_ENDIAN
