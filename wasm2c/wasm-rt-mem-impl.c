@@ -321,21 +321,28 @@ uint32_t wasm_rt_atomic_wait32(wasm_rt_shared_memory_t* memory,
     return 2; /* timed-out */
   }
 #if defined(__APPLE__) || defined(__linux__)
-  // Adaptive short spin (~20 us) before entering OS kernel sleep so cross-vCPU
+  // Adaptive short spin (~15 us) before entering OS kernel sleep so cross-vCPU
   // wakeups (IPIs, futexes, kwvsock IRQs, DB latches) complete in ~100 ns
   // instead of ~10-15 us OS scheduler sleep/wake, while staying 0% CPU when idle.
-  uint64_t t_start = wasm_rt_now_ns();
-  uint64_t deadline = (timeout_ns > 0) ? (t_start + (uint64_t)timeout_ns) : 0;
-  uint64_t spin_until = t_start + 20000ULL;
-  if (timeout_ns > 0 && deadline < spin_until) {
-    spin_until = deadline;
-  }
-  for (unsigned iter = 0;; iter++) {
+  // Check the clock only every 1024 pause iterations so we don't hammer
+  // mach_absolute_time / clock_gettime during the spin.
+  uint64_t t_start = 0;
+  uint64_t deadline = 0;
+  uint64_t spin_until = 0;
+  for (unsigned iter = 0; iter < 4096u; iter++) {
     if (atomic_load_explicit(ptr, memory_order_acquire) != expected) {
       return 1; /* not-equal (woken during spin) */
     }
-    if ((iter & 31u) == 31u) {
+    if ((iter & 511u) == 511u) {
       uint64_t now = wasm_rt_now_ns();
+      if (t_start == 0) {
+        t_start = now;
+        deadline = (timeout_ns > 0) ? (t_start + (uint64_t)timeout_ns) : 0;
+        spin_until = t_start + 15000ULL;
+        if (timeout_ns > 0 && deadline < spin_until) {
+          spin_until = deadline;
+        }
+      }
       if (timeout_ns > 0 && now >= deadline) {
         return 2; /* timed-out */
       }
@@ -344,6 +351,9 @@ uint32_t wasm_rt_atomic_wait32(wasm_rt_shared_memory_t* memory,
       }
     }
     wasm_rt_cpu_relax();
+  }
+  if (timeout_ns > 0 && deadline == 0) {
+    deadline = wasm_rt_now_ns() + (uint64_t)timeout_ns;
   }
 #endif
 #if defined(__APPLE__)
