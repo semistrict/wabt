@@ -94,6 +94,10 @@ static void ParseOptions(int argc, char** argv) {
   s_write_c_options.features.AddOptions(&parser);
   parser.AddOption("no-debug-names", "Ignore debug names in the binary file",
                    []() { s_read_debug_names = false; });
+  parser.AddOption(
+      "deterministic-fuel",
+      "Insert deterministic fuel counter checks at function entries and loop headers",
+      []() { s_write_c_options.deterministic_fuel = true; });
   parser.AddArgument("filename", OptionParser::ArgumentCount::One,
                      [](const char* argument) {
                        s_infile = argument;

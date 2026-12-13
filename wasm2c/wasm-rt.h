@@ -362,6 +362,20 @@ extern WASM_RT_THREAD_LOCAL uint32_t wasm_rt_call_stack_depth;
 
 #endif
 
+/**
+ * Deterministic execution fuel counter (used when transpiled with
+ * `wasm2c --deterministic-fuel`). Each function entry and loop header
+ * decrements `wasm_rt_fuel` and calls `wasm_rt_fuel_exhausted()` when it
+ * reaches zero. Defaults to INT64_MAX (effectively disabled) until a host
+ * runtime installs a handler and sets a finite quantum.
+ */
+typedef void (*wasm_rt_fuel_handler_t)(void);
+extern WASM_RT_THREAD_LOCAL int64_t wasm_rt_fuel;
+void wasm_rt_fuel_exhausted(void);
+void wasm_rt_set_fuel(int64_t fuel);
+int64_t wasm_rt_get_fuel(void);
+void wasm_rt_set_fuel_exhausted_handler(wasm_rt_fuel_handler_t handler);
+
 #if WASM_RT_USE_SEGUE
 /**
  * The segue optimization uses x86 segments to point to a linear memory. If
@@ -739,6 +753,26 @@ uint32_t wasm_rt_atomic_wait64(wasm_rt_shared_memory_t* memory,
 uint32_t wasm_rt_atomic_notify(wasm_rt_shared_memory_t* memory,
                                uint64_t addr,
                                uint32_t count);
+
+/**
+ * Optional deterministic hooks for shared-memory atomic wait/notify.
+ * When non-NULL, wasm_rt_atomic_wait32/wait64/notify delegate to these
+ * callbacks after performing Wasm OOB and alignment trap checks.
+ */
+typedef uint32_t (*wasm_rt_det_atomic_wait32_fn)(wasm_rt_shared_memory_t* memory,
+                                                 uint64_t addr,
+                                                 uint32_t expected,
+                                                 int64_t timeout_ns);
+typedef uint32_t (*wasm_rt_det_atomic_wait64_fn)(wasm_rt_shared_memory_t* memory,
+                                                 uint64_t addr,
+                                                 uint64_t expected,
+                                                 int64_t timeout_ns);
+typedef uint32_t (*wasm_rt_det_atomic_notify_fn)(wasm_rt_shared_memory_t* memory,
+                                                 uint64_t addr,
+                                                 uint32_t count);
+void wasm_rt_set_det_atomic_hooks(wasm_rt_det_atomic_wait32_fn wait32_fn,
+                                  wasm_rt_det_atomic_wait64_fn wait64_fn,
+                                  wasm_rt_det_atomic_notify_fn notify_fn);
 
 /**
  * Remap a page-aligned subrange [cow_offset, cow_offset + cow_size) of a

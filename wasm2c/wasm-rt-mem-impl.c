@@ -302,6 +302,18 @@ static inline void wasm_rt_cpu_relax(void) {
 #endif
 }
 
+static wasm_rt_det_atomic_wait32_fn s_det_atomic_wait32 = NULL;
+static wasm_rt_det_atomic_wait64_fn s_det_atomic_wait64 = NULL;
+static wasm_rt_det_atomic_notify_fn s_det_atomic_notify = NULL;
+
+void wasm_rt_set_det_atomic_hooks(wasm_rt_det_atomic_wait32_fn wait32_fn,
+                                  wasm_rt_det_atomic_wait64_fn wait64_fn,
+                                  wasm_rt_det_atomic_notify_fn notify_fn) {
+  s_det_atomic_wait32 = wait32_fn;
+  s_det_atomic_wait64 = wait64_fn;
+  s_det_atomic_notify = notify_fn;
+}
+
 uint32_t wasm_rt_atomic_wait32(wasm_rt_shared_memory_t* memory,
                                uint64_t addr,
                                uint32_t expected,
@@ -312,6 +324,9 @@ uint32_t wasm_rt_atomic_wait32(wasm_rt_shared_memory_t* memory,
   }
   if ((addr & 3ULL) != 0) {
     wasm_rt_trap(WASM_RT_TRAP_UNALIGNED);
+  }
+  if (__builtin_expect(s_det_atomic_wait32 != NULL, 0)) {
+    return s_det_atomic_wait32(memory, addr, expected, timeout_ns);
   }
   _Atomic uint32_t* ptr = (_Atomic uint32_t*)((uint8_t*)memory->data + addr);
   if (atomic_load_explicit(ptr, memory_order_acquire) != expected) {
@@ -444,6 +459,9 @@ uint32_t wasm_rt_atomic_wait64(wasm_rt_shared_memory_t* memory,
   if ((addr & 7ULL) != 0) {
     wasm_rt_trap(WASM_RT_TRAP_UNALIGNED);
   }
+  if (__builtin_expect(s_det_atomic_wait64 != NULL, 0)) {
+    return s_det_atomic_wait64(memory, addr, expected, timeout_ns);
+  }
   _Atomic volatile uint64_t* ptr =
       (_Atomic volatile uint64_t*)(memory->data + addr);
   if (atomic_load(ptr) != expected) {
@@ -543,6 +561,9 @@ uint32_t wasm_rt_atomic_notify(wasm_rt_shared_memory_t* memory,
   }
   if ((addr & 3ULL) != 0) {
     wasm_rt_trap(WASM_RT_TRAP_UNALIGNED);
+  }
+  if (__builtin_expect(s_det_atomic_notify != NULL, 0)) {
+    return s_det_atomic_notify(memory, addr, count);
   }
   if (count == 0) {
     return 0;

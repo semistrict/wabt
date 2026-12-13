@@ -1640,6 +1640,11 @@ void CWriter::WriteSourceTop() {
   if (module_->features_used.threads) {
     Write(s_atomicops_source_declarations);
   }
+
+  if (options_.deterministic_fuel) {
+    Write("#define WASM_RT_CONSUME_FUEL() do { if (UNLIKELY(--wasm_rt_fuel <= 0)) { wasm_rt_fuel_exhausted(); } } while (0)",
+          Newline());
+  }
 }
 
 void CWriter::WriteMultiCTop() {
@@ -3652,6 +3657,9 @@ void CWriter::Write(const Func& func) {
   WriteParamsAndLocals();
   Write("FUNC_PROLOGUE;", Newline());
   WriteLocalMemoryBaseSizeDeclaration();
+  if (options_.deterministic_fuel) {
+    Write("WASM_RT_CONSUME_FUEL();", Newline());
+  }
 
   size_t stack_vars_section = func_sections_.size() - 1;
   PushFuncSection();
@@ -3736,6 +3744,9 @@ void CWriter::WriteTailCallee(const Func& func) {
     });
     InstallSegueBase(module_->memories[0], false /* save_old_value */);
     NonIndented([&] { Write("#endif", Newline()); });
+  }
+  if (options_.deterministic_fuel) {
+    Write("WASM_RT_CONSUME_FUEL();", Newline());
   }
 
   std::vector<std::string> index_to_name;
@@ -4367,6 +4378,9 @@ void CWriter::Write(const ExprList& exprs) {
         if (!block.exprs.empty()) {
           Write(DefineLabelName(block.label), ": ");
           Indent();
+          if (options_.deterministic_fuel) {
+            Write(Newline(), "WASM_RT_CONSUME_FUEL();");
+          }
           DropTypes(block.decl.GetNumParams());
           size_t mark = MarkTypeStack();
           PushLabel(LabelType::Loop, block.label, block.decl.sig);

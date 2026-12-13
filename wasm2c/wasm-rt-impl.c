@@ -80,6 +80,30 @@ static WASM_RT_THREAD_LOCAL void* g_alt_stack = NULL;
 
 size_t g_native_page_size = 0;
 
+WASM_RT_THREAD_LOCAL int64_t wasm_rt_fuel = INT64_MAX;
+static wasm_rt_fuel_handler_t s_wasm_rt_fuel_handler = NULL;
+
+void wasm_rt_set_fuel(int64_t fuel) {
+  wasm_rt_fuel = fuel;
+}
+
+int64_t wasm_rt_get_fuel(void) {
+  return wasm_rt_fuel;
+}
+
+void wasm_rt_set_fuel_exhausted_handler(wasm_rt_fuel_handler_t handler) {
+  s_wasm_rt_fuel_handler = handler;
+}
+
+void wasm_rt_fuel_exhausted(void) {
+  wasm_rt_fuel_handler_t h = s_wasm_rt_fuel_handler;
+  if (h) {
+    h();
+  } else {
+    wasm_rt_fuel = INT64_MAX;
+  }
+}
+
 #ifndef WASM_RT_TRAP_HANDLER
 WASM_RT_THREAD_LOCAL wasm_rt_jmp_buf g_wasm_rt_jmp_buf;
 #endif
