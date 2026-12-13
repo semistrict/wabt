@@ -3464,7 +3464,7 @@ void CWriter::WriteParamsAndLocals() {
 
 void CWriter::WriteParams(const std::vector<std::string>& index_to_name,
                           bool setjmp_safe) {
-  Write(ModuleInstanceTypeName(), "* __restrict__ instance");
+  Write(ModuleInstanceTypeName(), "* instance");
   if (func_->GetNumParams() != 0) {
     Indent(4);
     for (Index i = 0; i < func_->GetNumParams(); ++i) {
