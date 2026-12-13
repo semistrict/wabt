@@ -589,6 +589,87 @@ static void copy_nonzero_pages(uint8_t* dst, const uint8_t* src, uint64_t len, s
   }
 }
 
+static bool page_is_nonzero(const uint8_t* p, uint64_t len) {
+  uint64_t b = 0;
+  for (; b + 8 <= len; b += 8) {
+    uint64_t v = 0;
+    memcpy(&v, p + b, sizeof(v));
+    if (v != 0) {
+      return true;
+    }
+  }
+  for (; b < len; b++) {
+    if (p[b] != 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static uint8_t* save_nonzero_pages_sparse(const uint8_t* src,
+                                          uint64_t bytes,
+                                          uint64_t page_size,
+                                          uint8_t** out_saved,
+                                          uint64_t* out_nr_pages) {
+  uint8_t* saved = (uint8_t*)mmap(NULL, (size_t)bytes, PROT_READ | PROT_WRITE,
+                                  MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (saved == MAP_FAILED) {
+    return NULL;
+  }
+  *out_saved = saved;
+  uint64_t nr_pages = (bytes + page_size - 1) / page_size;
+  *out_nr_pages = nr_pages;
+
+  uint8_t* vec = (uint8_t*)calloc((size_t)nr_pages, 1);
+  if (vec) {
+#if defined(__APPLE__)
+    int mc = mincore((void*)src, (size_t)bytes, (char*)vec);
+#else
+    int mc = mincore((void*)src, (size_t)bytes, vec);
+#endif
+    if (mc == 0) {
+      for (uint64_t i = 0; i < nr_pages; i++) {
+        if ((vec[i] & 1) == 0) {
+          vec[i] = 0;
+          continue;
+        }
+        uint64_t off = i * page_size;
+        uint64_t chunk = (bytes - off < page_size) ? (bytes - off) : page_size;
+        if (page_is_nonzero(src + off, chunk)) {
+          memcpy(saved + off, src + off, (size_t)chunk);
+          vec[i] = 2;
+        } else {
+          vec[i] = 0;
+        }
+      }
+      return vec;
+    }
+    free(vec);
+  }
+  copy_nonzero_pages(saved, src, bytes, page_size);
+  return NULL;
+}
+
+static void restore_nonzero_pages_sparse(uint8_t* dst,
+                                         const uint8_t* saved,
+                                         uint64_t bytes,
+                                         uint64_t page_size,
+                                         const uint8_t* vec,
+                                         uint64_t nr_pages) {
+  if (vec) {
+    for (uint64_t i = 0; i < nr_pages; i++) {
+      if (vec[i] != 2) {
+        continue;
+      }
+      uint64_t off = i * page_size;
+      uint64_t chunk = (bytes - off < page_size) ? (bytes - off) : page_size;
+      memcpy(dst + off, saved + off, (size_t)chunk);
+    }
+  } else {
+    copy_nonzero_pages(dst, saved, bytes, page_size);
+  }
+}
+
 int wasm_rt_configure_cow_region_shared(wasm_rt_shared_memory_t* memory,
                                         uint64_t cow_offset,
                                         uint64_t cow_size) {
@@ -622,16 +703,17 @@ int wasm_rt_configure_cow_region_shared(wasm_rt_shared_memory_t* memory,
   if (total == 0 || !u64_fits_size_t(total)) {
     return -1;
   }
-  uint8_t* saved = (uint8_t*)mmap(NULL, (size_t)ram_bytes,
-                                  PROT_READ | PROT_WRITE,
-                                  MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-  if (saved == MAP_FAILED) {
+  uint8_t* saved = NULL;
+  uint64_t nr_pages = 0;
+  uint8_t* vec = save_nonzero_pages_sparse(base, ram_bytes, g_native_page_size,
+                                           &saved, &nr_pages);
+  if (!saved) {
     return -1;
   }
-  memcpy(saved, base, (size_t)ram_bytes);
   if (cow_offset > 0) {
     if (mmap(base, (size_t)cow_offset, PROT_READ | PROT_WRITE,
              MAP_SHARED | MAP_ANONYMOUS | MAP_FIXED, -1, 0) != (void*)base) {
+      free(vec);
       munmap(saved, (size_t)ram_bytes);
       return -1;
     }
@@ -639,6 +721,7 @@ int wasm_rt_configure_cow_region_shared(wasm_rt_shared_memory_t* memory,
   if (mmap(base + cow_offset, (size_t)cow_size, PROT_READ | PROT_WRITE,
            MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) !=
       (void*)(base + cow_offset)) {
+    free(vec);
     munmap(saved, (size_t)ram_bytes);
     return -1;
   }
@@ -647,29 +730,35 @@ int wasm_rt_configure_cow_region_shared(wasm_rt_shared_memory_t* memory,
     if (mmap(base + tail_off, (size_t)(total - tail_off), PROT_READ | PROT_WRITE,
              MAP_SHARED | MAP_ANONYMOUS | MAP_FIXED, -1, 0) !=
         (void*)(base + tail_off)) {
+      free(vec);
       munmap(saved, (size_t)ram_bytes);
       return -1;
     }
   }
-  copy_nonzero_pages(base, saved, ram_bytes, g_native_page_size);
+  restore_nonzero_pages_sparse(base, saved, ram_bytes, g_native_page_size, vec,
+                               nr_pages);
+  free(vec);
   munmap(saved, (size_t)ram_bytes);
   return 0;
 #else
   uint8_t* target = base + cow_offset;
-  uint8_t* saved = (uint8_t*)mmap(NULL, (size_t)cow_size,
-                                  PROT_READ | PROT_WRITE,
-                                  MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-  if (saved == MAP_FAILED) {
+  uint8_t* saved = NULL;
+  uint64_t nr_pages = 0;
+  uint8_t* vec = save_nonzero_pages_sparse(target, cow_size, g_native_page_size,
+                                           &saved, &nr_pages);
+  if (!saved) {
     return -1;
   }
-  memcpy(saved, target, (size_t)cow_size);
   void* mapped = mmap(target, (size_t)cow_size, PROT_READ | PROT_WRITE,
                       MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
   if (mapped != (void*)target) {
+    free(vec);
     munmap(saved, (size_t)cow_size);
     return -1;
   }
-  copy_nonzero_pages(target, saved, cow_size, g_native_page_size);
+  restore_nonzero_pages_sparse(target, saved, cow_size, g_native_page_size, vec,
+                               nr_pages);
+  free(vec);
   munmap(saved, (size_t)cow_size);
   return 0;
 #endif
