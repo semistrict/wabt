@@ -370,11 +370,26 @@ extern WASM_RT_THREAD_LOCAL uint32_t wasm_rt_call_stack_depth;
  * runtime installs a handler and sets a finite quantum.
  */
 typedef void (*wasm_rt_fuel_handler_t)(void);
+typedef void (*wasm_rt_icount_hook_t)(uint64_t cpu_addr);
 extern WASM_RT_THREAD_LOCAL int64_t wasm_rt_fuel;
+extern wasm_rt_icount_hook_t wasm_rt_icount_enter_fn;
+extern wasm_rt_icount_hook_t wasm_rt_icount_exit_fn;
 void wasm_rt_fuel_exhausted(void);
 void wasm_rt_set_fuel(int64_t fuel);
 int64_t wasm_rt_get_fuel(void);
 void wasm_rt_set_fuel_exhausted_handler(wasm_rt_fuel_handler_t handler);
+void wasm_rt_set_icount_handlers(wasm_rt_icount_hook_t on_enter,
+                                 wasm_rt_icount_hook_t on_exit);
+static inline void wasm_rt_icount_enter(uint64_t cpu_addr) {
+  if (wasm_rt_icount_enter_fn) {
+    wasm_rt_icount_enter_fn(cpu_addr);
+  }
+}
+static inline void wasm_rt_icount_exit(uint64_t cpu_addr) {
+  if (wasm_rt_icount_exit_fn) {
+    wasm_rt_icount_exit_fn(cpu_addr);
+  }
+}
 
 #if WASM_RT_USE_SEGUE
 /**

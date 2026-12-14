@@ -3657,7 +3657,33 @@ void CWriter::Write(const Func& func) {
   WriteParamsAndLocals();
   Write("FUNC_PROLOGUE;", Newline());
   WriteLocalMemoryBaseSizeDeclaration();
+  enum class KwFuelHook { None, PauseOnly, Icount };
+  KwFuelHook kw_fuel_hook = KwFuelHook::None;
   if (options_.deterministic_fuel) {
+    std::string_view fname = func.name;
+    if (!fname.empty() && fname[0] == '$') {
+      fname.remove_prefix(1);
+    }
+    if (fname == "kw_run" && func.GetNumParams() == 2 &&
+        (func.GetParamType(0) == Type::I32 ||
+         func.GetParamType(0) == Type::I64)) {
+      kw_fuel_hook = KwFuelHook::Icount;
+    } else if (fname == "kw_flush_tlb_all" || fname == "kw_flush_tlb_range" ||
+               fname == "kw_set_pgd" || fname == "kw_cpu_init" ||
+               fname == "kw_host_reset") {
+      kw_fuel_hook = KwFuelHook::PauseOnly;
+    }
+  }
+  if (kw_fuel_hook == KwFuelHook::Icount) {
+    std::vector<std::string> index_to_name;
+    MakeTypeBindingReverseMapping(func.GetNumParamsAndLocals(), func.bindings,
+                                  &index_to_name);
+    Write("const uint64_t w2c_kw_cpu_addr_ = (uint64_t)",
+          ParamName(index_to_name[0]), ";", Newline());
+    Write("wasm_rt_icount_enter(w2c_kw_cpu_addr_);", Newline());
+  } else if (kw_fuel_hook == KwFuelHook::PauseOnly) {
+    Write("wasm_rt_icount_enter(0);", Newline());
+  } else if (options_.deterministic_fuel) {
     Write("WASM_RT_CONSUME_FUEL();", Newline());
   }
 
@@ -3672,6 +3698,11 @@ void CWriter::Write(const Func& func) {
   PopLabel();
   ResetTypeStack(0);
   PushTypes(func.decl.sig.result_types);
+  if (kw_fuel_hook == KwFuelHook::Icount) {
+    Write("wasm_rt_icount_exit(w2c_kw_cpu_addr_);", Newline());
+  } else if (kw_fuel_hook == KwFuelHook::PauseOnly) {
+    Write("wasm_rt_icount_exit(0);", Newline());
+  }
   Write("FUNC_EPILOGUE;", Newline());
 
   // Return the top of the stack implicitly.

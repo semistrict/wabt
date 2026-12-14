@@ -133,11 +133,29 @@ Result Wasm2cMain(Errors& errors) {
   Module module;
   const bool kStopOnFirstError = true;
   const bool kFailOnCustomSectionError = true;
+  const bool need_kw_names =
+      !s_read_debug_names && s_write_c_options.deterministic_fuel;
   ReadBinaryOptions options(s_write_c_options.features, s_log_stream.get(),
-                            s_read_debug_names, kStopOnFirstError,
-                            kFailOnCustomSectionError);
+                            s_read_debug_names || need_kw_names,
+                            kStopOnFirstError, kFailOnCustomSectionError);
   CHECK_RESULT(
       ReadBinaryIr(s_infile.c_str(), file_data, options, &errors, &module));
+  if (need_kw_names) {
+    // Keep only kwemu lifecycle function names needed for icount-invariant
+    // deterministic fuel while preserving short --no-debug-names identifiers.
+    for (Func* f : module.funcs) {
+      std::string_view n = f->name;
+      if (!n.empty() && n[0] == '$') {
+        n.remove_prefix(1);
+      }
+      if (n != "kw_run" && n != "kw_flush_tlb_all" &&
+          n != "kw_flush_tlb_range" && n != "kw_set_pgd" &&
+          n != "kw_cpu_init" && n != "kw_host_reset") {
+        f->name.clear();
+      }
+      f->bindings.clear();
+    }
+  }
   CHECK_RESULT(ValidateModule(&module, &errors, s_write_c_options.features));
   CHECK_RESULT(GenerateNames(&module));
   /* TODO(binji): This shouldn't fail; if a name can't be applied

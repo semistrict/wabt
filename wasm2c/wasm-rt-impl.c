@@ -82,6 +82,8 @@ size_t g_native_page_size = 0;
 
 WASM_RT_THREAD_LOCAL int64_t wasm_rt_fuel = INT64_MAX;
 static wasm_rt_fuel_handler_t s_wasm_rt_fuel_handler = NULL;
+wasm_rt_icount_hook_t wasm_rt_icount_enter_fn = NULL;
+wasm_rt_icount_hook_t wasm_rt_icount_exit_fn = NULL;
 
 void wasm_rt_set_fuel(int64_t fuel) {
   wasm_rt_fuel = fuel;
@@ -93,6 +95,12 @@ int64_t wasm_rt_get_fuel(void) {
 
 void wasm_rt_set_fuel_exhausted_handler(wasm_rt_fuel_handler_t handler) {
   s_wasm_rt_fuel_handler = handler;
+}
+
+void wasm_rt_set_icount_handlers(wasm_rt_icount_hook_t on_enter,
+                                 wasm_rt_icount_hook_t on_exit) {
+  wasm_rt_icount_enter_fn = on_enter;
+  wasm_rt_icount_exit_fn = on_exit;
 }
 
 void wasm_rt_fuel_exhausted(void) {
