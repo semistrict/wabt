@@ -31,6 +31,7 @@ struct WriteCOptions {
   std::string_view module_name;
   Features features;
   bool deterministic_fuel = false;
+  bool a64_host_entry = false;
   /*
    * name_to_output_file_index takes const iterators to begin and end of a list
    * of all functions in the module, number of imported functions, and number of
