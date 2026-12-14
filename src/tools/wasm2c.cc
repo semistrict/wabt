@@ -132,9 +132,9 @@ Result Wasm2cMain(Errors& errors) {
 
   Module module;
   const bool kStopOnFirstError = true;
-  const bool kFailOnCustomSectionError = true;
   const bool need_kw_names =
       !s_read_debug_names && s_write_c_options.deterministic_fuel;
+  const bool kFailOnCustomSectionError = !need_kw_names;
   ReadBinaryOptions options(s_write_c_options.features, s_log_stream.get(),
                             s_read_debug_names || need_kw_names,
                             kStopOnFirstError, kFailOnCustomSectionError);
