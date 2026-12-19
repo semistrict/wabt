@@ -2176,7 +2176,8 @@ void CWriter::WriteModuleInstance() {
 
   // C forbids an empty struct
   if (module_->globals.empty() && module_->memories.empty() &&
-      module_->tables.empty() && import_func_module_set_.empty()) {
+      module_->tables.size() == static_tables_.size() &&
+      import_func_module_set_.empty()) {
     Write("char dummy_member;", Newline());
   }
 
@@ -2876,7 +2877,7 @@ void CWriter::WriteElemInitializers() {
 
   Write(Newline(), "static void init_tables(", ModuleInstanceTypeName(),
         "* instance) ", OpenBrace());
-  Write("(void)instance;", Newline());
+  bool init_tables_used_instance = false;
 
   if (module_->tables.size() > module_->num_table_imports) {
     Index table_idx = module_->num_table_imports;
@@ -2885,6 +2886,7 @@ void CWriter::WriteElemInitializers() {
       if (IsStaticImmutableTable(table)) {
         continue;
       }
+      init_tables_used_instance = true;
       uint32_t max =
           table->elem_limits.has_max ? table->elem_limits.max : UINT32_MAX;
       Write("wasm_rt_allocate_", GetReferenceTypeName(table->elem_type),
@@ -2903,7 +2905,12 @@ void CWriter::WriteElemInitializers() {
       continue;
     }
 
+    init_tables_used_instance = true;
     WriteElemTableInit(true, elem_segment, table);
+  }
+
+  if (!init_tables_used_instance) {
+    Write("(void)instance;", Newline());
   }
 
   Write(CloseBrace(), Newline());

@@ -633,9 +633,15 @@ R"w2c_template(DEFINE_ATOMIC_CMP_XCHG(i64_atomic_rmw_cmpxchg, u64, u64);
 R"w2c_template(
 static inline u32 memory_atomic_wait32_unchecked(
 )w2c_template"
-R"w2c_template(    uint8_t* const wasm_rt_local_memory_base, wasm_rt_memory_t* mem,
+R"w2c_template(    uint8_t* const wasm_rt_local_memory_base,
 )w2c_template"
-R"w2c_template(    u64 addr, u32 expected, u64 timeout) {
+R"w2c_template(    wasm_rt_memory_t* mem,
+)w2c_template"
+R"w2c_template(    u64 addr,
+)w2c_template"
+R"w2c_template(    u32 expected,
+)w2c_template"
+R"w2c_template(    u64 timeout) {
 )w2c_template"
 R"w2c_template(  (void)wasm_rt_local_memory_base;
 )w2c_template"
@@ -658,26 +664,52 @@ R"w2c_template(DEF_MEM_CHECKS2(memory_atomic_wait32, _, u32, return, u32, u32, u
 R"w2c_template(
 static inline u32 memory_atomic_wait32_shared_unchecked(
 )w2c_template"
-R"w2c_template(    uint8_t* const wasm_rt_local_memory_base, wasm_rt_shared_memory_t* mem,
+R"w2c_template(    uint8_t* const wasm_rt_local_memory_base,
 )w2c_template"
-R"w2c_template(    u64 addr, u32 expected, u64 timeout) {
+R"w2c_template(    wasm_rt_shared_memory_t* mem,
+)w2c_template"
+R"w2c_template(    u64 addr,
+)w2c_template"
+R"w2c_template(    u32 expected,
+)w2c_template"
+R"w2c_template(    u64 timeout) {
 )w2c_template"
 R"w2c_template(  (void)wasm_rt_local_memory_base;
 )w2c_template"
 R"w2c_template(  ATOMIC_ALIGNMENT_CHECK(addr, u32);
 )w2c_template"
-R"w2c_template(  return wasm_rt_atomic_wait32(mem, addr, expected, (int64_t)timeout);
+R"w2c_template(  return wasm_rt_atomic_wait32(mem, addr, WASM_ADJUST_ENDIAN_u32(expected),
+)w2c_template"
+R"w2c_template(                               (int64_t)timeout);
 )w2c_template"
 R"w2c_template(}
 )w2c_template"
-R"w2c_template(DEF_MEM_CHECKS2(memory_atomic_wait32_shared, _shared_, u32, return, u32, u32, u64)
+R"w2c_template(DEF_MEM_CHECKS2(memory_atomic_wait32_shared,
+)w2c_template"
+R"w2c_template(                _shared_,
+)w2c_template"
+R"w2c_template(                u32,
+)w2c_template"
+R"w2c_template(                return,
+)w2c_template"
+R"w2c_template(                u32,
+)w2c_template"
+R"w2c_template(                u32,
+)w2c_template"
+R"w2c_template(                u64)
 )w2c_template"
 R"w2c_template(
 static inline u32 memory_atomic_wait64_unchecked(
 )w2c_template"
-R"w2c_template(    uint8_t* const wasm_rt_local_memory_base, wasm_rt_memory_t* mem,
+R"w2c_template(    uint8_t* const wasm_rt_local_memory_base,
 )w2c_template"
-R"w2c_template(    u64 addr, u64 expected, u64 timeout) {
+R"w2c_template(    wasm_rt_memory_t* mem,
+)w2c_template"
+R"w2c_template(    u64 addr,
+)w2c_template"
+R"w2c_template(    u64 expected,
+)w2c_template"
+R"w2c_template(    u64 timeout) {
 )w2c_template"
 R"w2c_template(  (void)wasm_rt_local_memory_base;
 )w2c_template"
@@ -700,26 +732,50 @@ R"w2c_template(DEF_MEM_CHECKS2(memory_atomic_wait64, _, u64, return, u32, u64, u
 R"w2c_template(
 static inline u32 memory_atomic_wait64_shared_unchecked(
 )w2c_template"
-R"w2c_template(    uint8_t* const wasm_rt_local_memory_base, wasm_rt_shared_memory_t* mem,
+R"w2c_template(    uint8_t* const wasm_rt_local_memory_base,
 )w2c_template"
-R"w2c_template(    u64 addr, u64 expected, u64 timeout) {
+R"w2c_template(    wasm_rt_shared_memory_t* mem,
+)w2c_template"
+R"w2c_template(    u64 addr,
+)w2c_template"
+R"w2c_template(    u64 expected,
+)w2c_template"
+R"w2c_template(    u64 timeout) {
 )w2c_template"
 R"w2c_template(  (void)wasm_rt_local_memory_base;
 )w2c_template"
 R"w2c_template(  ATOMIC_ALIGNMENT_CHECK(addr, u64);
 )w2c_template"
-R"w2c_template(  return wasm_rt_atomic_wait64(mem, addr, expected, (int64_t)timeout);
+R"w2c_template(  return wasm_rt_atomic_wait64(mem, addr, WASM_ADJUST_ENDIAN_u64(expected),
+)w2c_template"
+R"w2c_template(                               (int64_t)timeout);
 )w2c_template"
 R"w2c_template(}
 )w2c_template"
-R"w2c_template(DEF_MEM_CHECKS2(memory_atomic_wait64_shared, _shared_, u64, return, u32, u64, u64)
+R"w2c_template(DEF_MEM_CHECKS2(memory_atomic_wait64_shared,
+)w2c_template"
+R"w2c_template(                _shared_,
+)w2c_template"
+R"w2c_template(                u64,
+)w2c_template"
+R"w2c_template(                return,
+)w2c_template"
+R"w2c_template(                u32,
+)w2c_template"
+R"w2c_template(                u64,
+)w2c_template"
+R"w2c_template(                u64)
 )w2c_template"
 R"w2c_template(
 static inline u32 memory_atomic_notify_unchecked(
 )w2c_template"
-R"w2c_template(    uint8_t* const wasm_rt_local_memory_base, wasm_rt_memory_t* mem,
+R"w2c_template(    uint8_t* const wasm_rt_local_memory_base,
 )w2c_template"
-R"w2c_template(    u64 addr, u32 count) {
+R"w2c_template(    wasm_rt_memory_t* mem,
+)w2c_template"
+R"w2c_template(    u64 addr,
+)w2c_template"
+R"w2c_template(    u32 count) {
 )w2c_template"
 R"w2c_template(  (void)wasm_rt_local_memory_base;
 )w2c_template"
@@ -738,9 +794,13 @@ R"w2c_template(DEF_MEM_CHECKS1(memory_atomic_notify, _, u32, return, u32, u32)
 R"w2c_template(
 static inline u32 memory_atomic_notify_shared_unchecked(
 )w2c_template"
-R"w2c_template(    uint8_t* const wasm_rt_local_memory_base, wasm_rt_shared_memory_t* mem,
+R"w2c_template(    uint8_t* const wasm_rt_local_memory_base,
 )w2c_template"
-R"w2c_template(    u64 addr, u32 count) {
+R"w2c_template(    wasm_rt_shared_memory_t* mem,
+)w2c_template"
+R"w2c_template(    u64 addr,
+)w2c_template"
+R"w2c_template(    u32 count) {
 )w2c_template"
 R"w2c_template(  (void)wasm_rt_local_memory_base;
 )w2c_template"
