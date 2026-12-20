@@ -25,6 +25,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef WASM_RT_DAX
+_Thread_local uint32_t wasm_rt_dax_slot = 0;
+#endif
+
 #if WASM_RT_INSTALL_SIGNAL_HANDLER && !defined(_WIN32)
 #include <signal.h>
 #endif

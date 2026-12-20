@@ -131,80 +131,249 @@ static inline uint64_t checked_add_u64(uint64_t a, uint64_t b) {
   } while (0);
 
 #ifdef WASM_RT_DAX
-static __attribute__((noinline, cold)) void wasm_rt_dax_slow_check(
-    const wasm_rt_memory_t* mem,
-    uint64_t addr,
-    uint64_t len,
-    bool is_write) {
-  if (UNLIKELY(!mem->dax_state_table))
+/*
+ * An access past the RAM's end: in the DAX window, fault its pages in (and
+ * mark them dirty for a write) through the host; anywhere else, trap. The body
+ * holds the per-vCPU DAX reader slot across the state-table check, dirty-list
+ * publish, and the subsequent load/store/bulk-memory op, while always exiting
+ * the slot before calling dax_fault_cb so host commit/reclaim/discard quiesce
+ * barriers never deadlock on fault_lock.
+ */
+typedef struct {
+  uint64_t size;
+  uint64_t dax_ram_limit;
+  uint64_t dax_total_size;
+  uint8_t* dax_state_table;
+  size_t dax_state_table_len;
+  uint32_t* dax_dirty_list;
+  uint32_t* dax_dirty_count;
+  uint32_t dax_dirty_cap;
+  wasm_rt_dax_fault_cb_t dax_fault_cb;
+  void* dax_fault_ctx;
+  wasm_rt_dax_quiesce_t* dax_quiesce;
+  bool dax_fast_wp_dirty_list;
+  bool dax_read_only;
+} wasm_rt_dax_view_t;
+
+#define WASM_RT_DAX_VIEW(m)                                            \
+  ((wasm_rt_dax_view_t){                                               \
+      .size = (m)->size,                                               \
+      .dax_ram_limit = (m)->dax_ram_limit,                             \
+      .dax_total_size = (m)->dax_total_size,                           \
+      .dax_state_table = (m)->dax_state_table,                         \
+      .dax_state_table_len = (m)->dax_state_table_len,                 \
+      .dax_dirty_list = (m)->dax_dirty_list,                           \
+      .dax_dirty_count = (m)->dax_dirty_count,                         \
+      .dax_dirty_cap = (m)->dax_dirty_cap,                             \
+      .dax_fault_cb = (m)->dax_fault_cb,                               \
+      .dax_fault_ctx = (m)->dax_fault_ctx,                             \
+      .dax_quiesce = (m)->dax_quiesce,                                 \
+      .dax_fast_wp_dirty_list = (m)->dax_fast_wp_dirty_list,           \
+      .dax_read_only = (m)->dax_read_only,                             \
+  })
+
+static inline void wasm_rt_dax_enter(wasm_rt_dax_quiesce_t* q) {
+  if (!q)
+    return;
+  uint32_t slot = wasm_rt_dax_slot;
+  if (UNLIKELY(slot >= WASM_RT_DAX_MAX_SLOTS))
+    slot = 0;
+  for (;;) {
+    __atomic_store_n(&q->slots[slot].active, 1u, __ATOMIC_SEQ_CST);
+    if (LIKELY(__atomic_load_n(&q->freeze, __ATOMIC_SEQ_CST) == 0u))
+      return;
+    __atomic_store_n(&q->slots[slot].active, 0u, __ATOMIC_RELEASE);
+    if (q->wait_unfrozen)
+      q->wait_unfrozen(q->wait_ctx);
+  }
+}
+
+static inline void wasm_rt_dax_exit(wasm_rt_dax_quiesce_t* q) {
+  if (!q)
+    return;
+  uint32_t slot = wasm_rt_dax_slot;
+  if (UNLIKELY(slot >= WASM_RT_DAX_MAX_SLOTS))
+    slot = 0;
+  __atomic_store_n(&q->slots[slot].active, 0u, __ATOMIC_RELEASE);
+}
+
+static inline void wasm_rt_dax_guard_cleanup(wasm_rt_dax_quiesce_t** qp) {
+  if (*qp)
+    wasm_rt_dax_exit(*qp);
+}
+
+static inline void wasm_rt_dax_validate_range(const wasm_rt_dax_view_t* v,
+                                              uint64_t addr,
+                                              uint64_t len,
+                                              bool is_write) {
+  if (UNLIKELY(!v->dax_state_table))
     TRAP(OOB);
   if (len == 0) {
-    if (UNLIKELY(addr > mem->dax_total_size))
+    if (UNLIKELY(addr > v->dax_total_size))
       TRAP(OOB);
     return;
   }
-  if (UNLIKELY(len > mem->dax_total_size || addr > mem->dax_total_size - len))
+  if (UNLIKELY(len > v->dax_total_size || addr > v->dax_total_size - len))
     TRAP(OOB);
-  if (UNLIKELY(addr < mem->dax_ram_limit))
+  if (UNLIKELY(addr < v->dax_ram_limit))
     TRAP(OOB);
-  if (UNLIKELY(is_write && mem->dax_read_only))
+  if (UNLIKELY(is_write && v->dax_read_only))
     TRAP(OOB);
-  uint64_t dax_off = addr - mem->dax_ram_limit;
+  uint64_t dax_off = addr - v->dax_ram_limit;
+  uint64_t last_pfn = (dax_off + len - 1) >> 12;
+  if (UNLIKELY(last_pfn >= (uint64_t)v->dax_state_table_len))
+    TRAP(OOB);
+}
+
+static inline bool wasm_rt_dax_check_locked(const wasm_rt_dax_view_t* v,
+                                            uint64_t addr,
+                                            uint64_t len,
+                                            bool is_write,
+                                            uint64_t* fault_off_out,
+                                            uint32_t* fault_sz_out) {
+  uint64_t dax_off = addr - v->dax_ram_limit;
   uint64_t first_pfn = dax_off >> 12;
   uint64_t last_pfn = (dax_off + len - 1) >> 12;
-  if (UNLIKELY(last_pfn >= (uint64_t)mem->dax_state_table_len))
-    TRAP(OOB);
   for (uint64_t pfn = first_pfn; pfn <= last_pfn; pfn++) {
-    uint8_t st = __atomic_load_n(&mem->dax_state_table[pfn], __ATOMIC_ACQUIRE);
+    uint8_t st = __atomic_load_n(&v->dax_state_table[pfn], __ATOMIC_ACQUIRE);
     if (UNLIKELY(st == 0)) {
-      if (UNLIKELY(!mem->dax_fault_cb))
-        TRAP(OOB);
-      uint64_t fault_off = pfn << 12;
-      uint64_t rem = (dax_off + len) - fault_off;
-      uint32_t sz = rem > 65536u ? 65536u : (uint32_t)rem;
-      mem->dax_fault_cb(mem->dax_fault_ctx, fault_off, sz, is_write);
-      st = __atomic_load_n(&mem->dax_state_table[pfn], __ATOMIC_ACQUIRE);
-      if (UNLIKELY(st == 0))
-        TRAP(OOB);
+      uint64_t foff = pfn << 12;
+      uint64_t rem = (dax_off + len) - foff;
+      *fault_off_out = foff;
+      *fault_sz_out = rem > 65536u ? 65536u : (uint32_t)rem;
+      return false;
     }
     if (is_write && st == 1) {
-      if (mem->dax_fast_wp_dirty_list) {
+      if (v->dax_fast_wp_dirty_list) {
         uint8_t expected = 1;
-        if (__atomic_compare_exchange_n(&mem->dax_state_table[pfn], &expected, 2,
-                                        false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        if (__atomic_compare_exchange_n(&v->dax_state_table[pfn], &expected, 2,
+                                        false, __ATOMIC_ACQ_REL,
+                                        __ATOMIC_ACQUIRE)) {
           uint32_t idx =
-              __atomic_fetch_add(mem->dax_dirty_count, 1u, __ATOMIC_ACQ_REL);
-          if (idx < mem->dax_dirty_cap)
-            mem->dax_dirty_list[idx] = (uint32_t)pfn;
+              __atomic_fetch_add(v->dax_dirty_count, 1u, __ATOMIC_ACQ_REL);
+          if (idx < v->dax_dirty_cap)
+            v->dax_dirty_list[idx] = (uint32_t)pfn;
+        } else if (UNLIKELY(expected != 2)) {
+          /* Reclaim or discard transitioned this page to 0 concurrently. */
+          uint64_t foff = pfn << 12;
+          uint64_t rem = (dax_off + len) - foff;
+          *fault_off_out = foff;
+          *fault_sz_out = rem > 65536u ? 65536u : (uint32_t)rem;
+          return false;
         }
       } else {
-        if (UNLIKELY(!mem->dax_fault_cb))
-          TRAP(OOB);
-        mem->dax_fault_cb(mem->dax_fault_ctx, pfn << 12, 4096u, true);
-        st = __atomic_load_n(&mem->dax_state_table[pfn], __ATOMIC_ACQUIRE);
-        if (UNLIKELY(st != 2))
-          TRAP(OOB);
+        *fault_off_out = pfn << 12;
+        *fault_sz_out = 4096u;
+        return false;
       }
     }
   }
+  return true;
 }
 
-static inline void wasm_rt_dax_trap_shared(const void* mem,
-                                           uint64_t addr,
-                                           uint64_t len,
-                                           bool is_write) {
-  (void)mem;
-  (void)addr;
-  (void)len;
-  (void)is_write;
-  TRAP(OOB);
+static inline void wasm_rt_dax_invoke_fault(const wasm_rt_dax_view_t* v,
+                                            uint64_t foff,
+                                            uint32_t fsz,
+                                            bool is_write,
+                                            uint32_t* stale_retries) {
+  if (UNLIKELY(!v->dax_fault_cb))
+    TRAP(OOB);
+  v->dax_fault_cb(v->dax_fault_ctx, foff, fsz, is_write);
+  uint8_t st =
+      __atomic_load_n(&v->dax_state_table[foff >> 12], __ATOMIC_ACQUIRE);
+  if (UNLIKELY(st == 0 || (is_write && !v->dax_fast_wp_dirty_list && st != 2))) {
+    if (++(*stale_retries) > 64u)
+      TRAP(OOB);
+  } else {
+    *stale_retries = 0;
+  }
 }
 
-#define WASM_RT_DAX_DISPATCH(mem, addr, len, is_write)  \
-  _Generic((mem),                                       \
-      wasm_rt_memory_t*: wasm_rt_dax_slow_check,        \
-      const wasm_rt_memory_t*: wasm_rt_dax_slow_check,  \
-      default: wasm_rt_dax_trap_shared)((mem), (addr), (len), (is_write))
+static __attribute__((noinline, cold)) wasm_rt_dax_quiesce_t*
+wasm_rt_dax_enter1(wasm_rt_dax_view_t v,
+                   uint64_t addr,
+                   uint64_t len,
+                   bool is_write) {
+  wasm_rt_dax_validate_range(&v, addr, len, is_write);
+  if (len == 0)
+    return NULL;
+  uint32_t stale_retries = 0;
+  for (;;) {
+    uint64_t foff = 0;
+    uint32_t fsz = 0;
+    wasm_rt_dax_enter(v.dax_quiesce);
+    if (LIKELY(wasm_rt_dax_check_locked(&v, addr, len, is_write, &foff, &fsz)))
+      return v.dax_quiesce;
+    wasm_rt_dax_exit(v.dax_quiesce);
+    wasm_rt_dax_invoke_fault(&v, foff, fsz, is_write, &stale_retries);
+  }
+}
+
+static __attribute__((noinline, cold)) wasm_rt_dax_quiesce_t*
+wasm_rt_dax_enter2(wasm_rt_dax_view_t dst,
+                   uint64_t dst_addr,
+                   wasm_rt_dax_view_t src,
+                   uint64_t src_addr,
+                   uint64_t len) {
+  bool dst_in_ram = (len <= dst.size && dst_addr <= dst.size - len);
+  bool src_in_ram = (len <= src.size && src_addr <= src.size - len);
+  if (!dst_in_ram)
+    wasm_rt_dax_validate_range(&dst, dst_addr, len, true);
+  if (!src_in_ram)
+    wasm_rt_dax_validate_range(&src, src_addr, len, false);
+  if (len == 0 || (dst_in_ram && src_in_ram))
+    return NULL;
+  wasm_rt_dax_quiesce_t* q =
+      (!dst_in_ram && dst.dax_quiesce)
+          ? dst.dax_quiesce
+          : (!src_in_ram ? src.dax_quiesce : NULL);
+  uint32_t dst_stale = 0;
+  uint32_t src_stale = 0;
+  for (;;) {
+    uint64_t foff = 0;
+    uint32_t fsz = 0;
+    wasm_rt_dax_enter(q);
+    if (!dst_in_ram &&
+        !wasm_rt_dax_check_locked(&dst, dst_addr, len, true, &foff, &fsz)) {
+      wasm_rt_dax_exit(q);
+      wasm_rt_dax_invoke_fault(&dst, foff, fsz, true, &dst_stale);
+      continue;
+    }
+    if (!src_in_ram &&
+        !wasm_rt_dax_check_locked(&src, src_addr, len, false, &foff, &fsz)) {
+      wasm_rt_dax_exit(q);
+      wasm_rt_dax_invoke_fault(&src, foff, fsz, false, &src_stale);
+      continue;
+    }
+    return q;
+  }
+}
+
+#define WASM_RT_DAX_ENTER(mem, addr, len, is_write) \
+  wasm_rt_dax_enter1(WASM_RT_DAX_VIEW(mem), (addr), (len), (is_write))
+
+#if WASM_RT_USE_LOCAL_MEMORY_BASE_SIZE_FOR_THIS_MODULE
+#define WASM_RT_IN_RAM(mem, local_memory_size, a, t)                    \
+  LIKELY((uint64_t)sizeof(t) <= (local_memory_size) &&                  \
+         (uint64_t)(a) <= (local_memory_size) - (uint64_t)sizeof(t))
+#define WASM_RT_IN_RAM_OFF(mem, local_memory_size, a, off, t)           \
+  LIKELY((uint64_t)(off) <= UINT64_MAX - (uint64_t)sizeof(t) &&         \
+         (uint64_t)(off) + (uint64_t)sizeof(t) <= (local_memory_size) && \
+         (uint64_t)(a) <=                                               \
+             (local_memory_size) - ((uint64_t)(off) + (uint64_t)sizeof(t)))
+#else
+#define WASM_RT_IN_RAM(mem, local_memory_size, a, t)              \
+  LIKELY((uint64_t)sizeof(t) <= (mem)->size &&                    \
+         (uint64_t)(a) <= (mem)->size - (uint64_t)sizeof(t))
+#define WASM_RT_IN_RAM_OFF(mem, local_memory_size, a, off, t)     \
+  LIKELY((uint64_t)(off) <= UINT64_MAX - (uint64_t)sizeof(t) &&   \
+         (uint64_t)(off) + (uint64_t)sizeof(t) <= (mem)->size &&  \
+         (uint64_t)(a) <=                                         \
+             (mem)->size - ((uint64_t)(off) + (uint64_t)sizeof(t)))
+#endif
+
+#define WASM_RT_DAX_DISPATCH(mem, addr, len, is_write) \
+  wasm_rt_dax_exit(WASM_RT_DAX_ENTER((mem), (addr), (len), (is_write)))
 
 #define MEM_RANGE_CHECK(mem, offset, len, is_write)                   \
   do {                                                                \
@@ -432,12 +601,72 @@ static inline void load_data(u8* dest, const u8* src, size_t n) {
   wasm_rt_memcpy(dest, src, n);
 }
 
+#ifdef WASM_RT_DAX
+#define LOAD_DATA(m, o, i, s)                                               \
+  do {                                                                      \
+    if (LIKELY((uint64_t)(s) <= (m).size &&                                 \
+               (uint64_t)(o) <= (m).size - (uint64_t)(s))) {                \
+      load_data((u8*)(uintptr_t)&(m).data[o], i, s);                        \
+    } else {                                                                \
+      wasm_rt_dax_quiesce_t* wasm_rt_dax_q =                                \
+          WASM_RT_DAX_ENTER((&(m)), (uint64_t)(o), (uint64_t)(s), true);    \
+      load_data((u8*)(uintptr_t)&(m).data[o], i, s);                        \
+      wasm_rt_dax_exit(wasm_rt_dax_q);                                      \
+    }                                                                       \
+  } while (0)
+#else
 #define LOAD_DATA(m, o, i, s)                            \
   do {                                                   \
     MEM_RANGE_CHECK((&m), o, s, true);                   \
     load_data((u8*)(uintptr_t)&(m).data[o], i, s);       \
   } while (0)
+#endif
 
+#ifdef WASM_RT_DAX
+#define DEF_MEM_CHECKS0_RW(name, shared, mem_type, ret_kw, return_type,       \
+                           is_write)                                          \
+  static inline return_type name##_default32(                                 \
+      uint8_t* const wasm_rt_local_memory_base,                               \
+      uint64_t wasm_rt_local_memory_size, wasm_rt##shared##memory_t* mem,     \
+      u64 addr) {                                                             \
+    MEMCHECK_DEFAULT32(mem, wasm_rt_local_memory_size, addr, mem_type);       \
+    ret_kw name##_unchecked(wasm_rt_local_memory_base, mem, addr);            \
+  }                                                                           \
+  static inline return_type name(uint8_t* const wasm_rt_local_memory_base,    \
+                                 uint64_t wasm_rt_local_memory_size,          \
+                                 wasm_rt##shared##memory_t* mem, u64 addr) {  \
+    WASM_RT_CHECK_BASE(mem);                                                  \
+    if (WASM_RT_IN_RAM(mem, wasm_rt_local_memory_size, addr, mem_type)) {     \
+      ret_kw name##_unchecked(wasm_rt_local_memory_base, mem, addr);          \
+    } else {                                                                  \
+      wasm_rt_dax_quiesce_t* wasm_rt_dax_q                                    \
+          __attribute__((cleanup(wasm_rt_dax_guard_cleanup))) =               \
+              WASM_RT_DAX_ENTER((mem), (uint64_t)(addr),                      \
+                                (uint64_t)sizeof(mem_type), (is_write));      \
+      (void)wasm_rt_dax_q;                                                    \
+      ret_kw name##_unchecked(wasm_rt_local_memory_base, mem, addr);          \
+    }                                                                         \
+  }                                                                           \
+  static inline return_type name##_off(                                       \
+      uint8_t* const wasm_rt_local_memory_base,                               \
+      uint64_t wasm_rt_local_memory_size, wasm_rt##shared##memory_t* mem,     \
+      u64 addr, u64 offset) {                                                 \
+    WASM_RT_CHECK_BASE(mem);                                                  \
+    if (WASM_RT_IN_RAM_OFF(mem, wasm_rt_local_memory_size, addr, offset,      \
+                           mem_type)) {                                       \
+      ret_kw name##_unchecked(wasm_rt_local_memory_base, mem, addr + offset); \
+    } else {                                                                  \
+      if (UNLIKELY((uint64_t)(addr) > UINT64_MAX - (uint64_t)(offset)))       \
+        TRAP(OOB);                                                            \
+      wasm_rt_dax_quiesce_t* wasm_rt_dax_q                                    \
+          __attribute__((cleanup(wasm_rt_dax_guard_cleanup))) =               \
+              WASM_RT_DAX_ENTER((mem), (uint64_t)(addr) + (uint64_t)(offset), \
+                                (uint64_t)sizeof(mem_type), (is_write));      \
+      (void)wasm_rt_dax_q;                                                    \
+      ret_kw name##_unchecked(wasm_rt_local_memory_base, mem, addr + offset); \
+    }                                                                         \
+  }
+#else
 #define DEF_MEM_CHECKS0_RW(name, shared, mem_type, ret_kw, return_type,       \
                            is_write)                                          \
   static inline return_type name##_default32(                                 \
@@ -462,10 +691,59 @@ static inline void load_data(u8* dest, const u8* src, size_t n) {
                             mem_type, is_write);                              \
     ret_kw name##_unchecked(wasm_rt_local_memory_base, mem, addr + offset);   \
   }
+#endif
 
 #define DEF_MEM_CHECKS0(name, shared, mem_type, ret_kw, return_type) \
   DEF_MEM_CHECKS0_RW(name, shared, mem_type, ret_kw, return_type, false)
 
+#ifdef WASM_RT_DAX
+#define DEF_MEM_CHECKS1_RW(name, shared, mem_type, ret_kw, return_type,     \
+                           val_type1, is_write)                             \
+  static inline return_type name##_default32(                               \
+      uint8_t* const wasm_rt_local_memory_base,                             \
+      uint64_t wasm_rt_local_memory_size, wasm_rt##shared##memory_t* mem,   \
+      u64 addr, val_type1 val1) {                                           \
+    MEMCHECK_DEFAULT32(mem, wasm_rt_local_memory_size, addr, mem_type);     \
+    ret_kw name##_unchecked(wasm_rt_local_memory_base, mem, addr, val1);    \
+  }                                                                         \
+  static inline return_type name(uint8_t* const wasm_rt_local_memory_base,  \
+                                 uint64_t wasm_rt_local_memory_size,        \
+                                 wasm_rt##shared##memory_t* mem, u64 addr,  \
+                                 val_type1 val1) {                          \
+    WASM_RT_CHECK_BASE(mem);                                                \
+    if (WASM_RT_IN_RAM(mem, wasm_rt_local_memory_size, addr, mem_type)) {   \
+      ret_kw name##_unchecked(wasm_rt_local_memory_base, mem, addr, val1);  \
+    } else {                                                                \
+      wasm_rt_dax_quiesce_t* wasm_rt_dax_q                                  \
+          __attribute__((cleanup(wasm_rt_dax_guard_cleanup))) =             \
+              WASM_RT_DAX_ENTER((mem), (uint64_t)(addr),                    \
+                                (uint64_t)sizeof(mem_type), (is_write));    \
+      (void)wasm_rt_dax_q;                                                  \
+      ret_kw name##_unchecked(wasm_rt_local_memory_base, mem, addr, val1);  \
+    }                                                                       \
+  }                                                                         \
+  static inline return_type name##_off(                                     \
+      uint8_t* const wasm_rt_local_memory_base,                             \
+      uint64_t wasm_rt_local_memory_size, wasm_rt##shared##memory_t* mem,   \
+      u64 addr, u64 offset, val_type1 val1) {                               \
+    WASM_RT_CHECK_BASE(mem);                                                \
+    if (WASM_RT_IN_RAM_OFF(mem, wasm_rt_local_memory_size, addr, offset,    \
+                           mem_type)) {                                     \
+      ret_kw name##_unchecked(wasm_rt_local_memory_base, mem, addr + offset,\
+                              val1);                                        \
+    } else {                                                                \
+      if (UNLIKELY((uint64_t)(addr) > UINT64_MAX - (uint64_t)(offset)))     \
+        TRAP(OOB);                                                          \
+      wasm_rt_dax_quiesce_t* wasm_rt_dax_q                                  \
+          __attribute__((cleanup(wasm_rt_dax_guard_cleanup))) =             \
+              WASM_RT_DAX_ENTER((mem), (uint64_t)(addr) + (uint64_t)(offset),\
+                                (uint64_t)sizeof(mem_type), (is_write));    \
+      (void)wasm_rt_dax_q;                                                  \
+      ret_kw name##_unchecked(wasm_rt_local_memory_base, mem, addr + offset,\
+                              val1);                                        \
+    }                                                                       \
+  }
+#else
 #define DEF_MEM_CHECKS1_RW(name, shared, mem_type, ret_kw, return_type,     \
                            val_type1, is_write)                             \
   static inline return_type name##_default32(                               \
@@ -492,11 +770,62 @@ static inline void load_data(u8* dest, const u8* src, size_t n) {
     ret_kw name##_unchecked(wasm_rt_local_memory_base, mem, addr + offset,  \
                             val1);                                          \
   }
+#endif
 
 #define DEF_MEM_CHECKS1(name, shared, mem_type, ret_kw, return_type, \
                         val_type1)                                   \
   DEF_MEM_CHECKS1_RW(name, shared, mem_type, ret_kw, return_type, val_type1, true)
 
+#ifdef WASM_RT_DAX
+#define DEF_MEM_CHECKS2(name, shared, mem_type, ret_kw, return_type,           \
+                        val_type1, val_type2)                                  \
+  static inline return_type name##_default32(                                  \
+      uint8_t* const wasm_rt_local_memory_base,                                \
+      uint64_t wasm_rt_local_memory_size, wasm_rt##shared##memory_t* mem,      \
+      u64 addr, val_type1 val1, val_type2 val2) {                              \
+    MEMCHECK_DEFAULT32(mem, wasm_rt_local_memory_size, addr, mem_type);        \
+    ret_kw name##_unchecked(wasm_rt_local_memory_base, mem, addr, val1, val2); \
+  }                                                                            \
+  static inline return_type name(uint8_t* const wasm_rt_local_memory_base,     \
+                                 uint64_t wasm_rt_local_memory_size,           \
+                                 wasm_rt##shared##memory_t* mem, u64 addr,     \
+                                 val_type1 val1, val_type2 val2) {             \
+    WASM_RT_CHECK_BASE(mem);                                                   \
+    if (WASM_RT_IN_RAM(mem, wasm_rt_local_memory_size, addr, mem_type)) {      \
+      ret_kw name##_unchecked(wasm_rt_local_memory_base, mem, addr, val1,      \
+                              val2);                                           \
+    } else {                                                                   \
+      wasm_rt_dax_quiesce_t* wasm_rt_dax_q                                     \
+          __attribute__((cleanup(wasm_rt_dax_guard_cleanup))) =                \
+              WASM_RT_DAX_ENTER((mem), (uint64_t)(addr),                       \
+                                (uint64_t)sizeof(mem_type), true);             \
+      (void)wasm_rt_dax_q;                                                     \
+      ret_kw name##_unchecked(wasm_rt_local_memory_base, mem, addr, val1,      \
+                              val2);                                           \
+    }                                                                          \
+  }                                                                            \
+  static inline return_type name##_off(                                        \
+      uint8_t* const wasm_rt_local_memory_base,                                \
+      uint64_t wasm_rt_local_memory_size, wasm_rt##shared##memory_t* mem,      \
+      u64 addr, u64 offset, val_type1 val1, val_type2 val2) {                  \
+    WASM_RT_CHECK_BASE(mem);                                                   \
+    if (WASM_RT_IN_RAM_OFF(mem, wasm_rt_local_memory_size, addr, offset,       \
+                           mem_type)) {                                        \
+      ret_kw name##_unchecked(wasm_rt_local_memory_base, mem, addr + offset,   \
+                              val1, val2);                                     \
+    } else {                                                                   \
+      if (UNLIKELY((uint64_t)(addr) > UINT64_MAX - (uint64_t)(offset)))        \
+        TRAP(OOB);                                                             \
+      wasm_rt_dax_quiesce_t* wasm_rt_dax_q                                     \
+          __attribute__((cleanup(wasm_rt_dax_guard_cleanup))) =                \
+              WASM_RT_DAX_ENTER((mem), (uint64_t)(addr) + (uint64_t)(offset),  \
+                                (uint64_t)sizeof(mem_type), true);             \
+      (void)wasm_rt_dax_q;                                                     \
+      ret_kw name##_unchecked(wasm_rt_local_memory_base, mem, addr + offset,   \
+                              val1, val2);                                     \
+    }                                                                          \
+  }
+#else
 #define DEF_MEM_CHECKS2(name, shared, mem_type, ret_kw, return_type,           \
                         val_type1, val_type2)                                  \
   static inline return_type name##_default32(                                  \
@@ -522,6 +851,7 @@ static inline void load_data(u8* dest, const u8* src, size_t n) {
     ret_kw name##_unchecked(wasm_rt_local_memory_base, mem, addr + offset,     \
                             val1, val2);                                       \
   }
+#endif
 
 #define DEFINE_LOAD(name, t1, t2, t3, force_read)                             \
   static inline t3 name##_unchecked(uint8_t* const wasm_rt_local_memory_base, \
@@ -906,8 +1236,18 @@ static float wasm_sqrtf(float x) {
 }
 
 static inline void memory_fill(wasm_rt_memory_t* mem, u64 d, u32 val, u64 n) {
+#ifdef WASM_RT_DAX
+  if (LIKELY(n <= mem->size && d <= mem->size - n)) {
+    memset(&mem->data[d], val, n);
+    return;
+  }
+  wasm_rt_dax_quiesce_t* q = WASM_RT_DAX_ENTER(mem, d, n, true);
+  memset(&mem->data[d], val, n);
+  wasm_rt_dax_exit(q);
+#else
   MEM_RANGE_CHECK(mem, d, n, true);
   memset(&mem->data[d], val, n);
+#endif
 }
 
 static inline void memory_copy(wasm_rt_memory_t* dest,
@@ -915,9 +1255,21 @@ static inline void memory_copy(wasm_rt_memory_t* dest,
                                u64 dest_addr,
                                u64 src_addr,
                                u64 n) {
+#ifdef WASM_RT_DAX
+  if (LIKELY(n <= dest->size && dest_addr <= dest->size - n &&
+             n <= src->size && src_addr <= src->size - n)) {
+    memmove(&dest->data[dest_addr], &src->data[src_addr], n);
+    return;
+  }
+  wasm_rt_dax_quiesce_t* q = wasm_rt_dax_enter2(
+      WASM_RT_DAX_VIEW(dest), dest_addr, WASM_RT_DAX_VIEW(src), src_addr, n);
+  memmove(&dest->data[dest_addr], &src->data[src_addr], n);
+  wasm_rt_dax_exit(q);
+#else
   MEM_RANGE_CHECK(dest, dest_addr, n, true);
   MEM_RANGE_CHECK(src, src_addr, n, false);
   memmove(&dest->data[dest_addr], &src->data[src_addr], n);
+#endif
 }
 
 static inline void memory_init(wasm_rt_memory_t* dest,
@@ -936,8 +1288,18 @@ static inline void memory_fill_shared(wasm_rt_shared_memory_t* mem,
                                       u64 d,
                                       u32 val,
                                       u64 n) {
+#ifdef WASM_RT_DAX
+  if (LIKELY(n <= mem->size && d <= mem->size - n)) {
+    memset((void*)(uintptr_t)&mem->data[d], val, n);
+    return;
+  }
+  wasm_rt_dax_quiesce_t* q = WASM_RT_DAX_ENTER(mem, d, n, true);
+  memset((void*)(uintptr_t)&mem->data[d], val, n);
+  wasm_rt_dax_exit(q);
+#else
   MEM_RANGE_CHECK(mem, d, n, true);
   memset((void*)(uintptr_t)&mem->data[d], val, n);
+#endif
 }
 
 static inline void memory_copy_shared(wasm_rt_shared_memory_t* dest,
@@ -945,10 +1307,24 @@ static inline void memory_copy_shared(wasm_rt_shared_memory_t* dest,
                                       u64 dest_addr,
                                       u64 src_addr,
                                       u64 n) {
+#ifdef WASM_RT_DAX
+  if (LIKELY(n <= dest->size && dest_addr <= dest->size - n &&
+             n <= src->size && src_addr <= src->size - n)) {
+    memmove((void*)(uintptr_t)&dest->data[dest_addr],
+            (const void*)(uintptr_t)&src->data[src_addr], n);
+    return;
+  }
+  wasm_rt_dax_quiesce_t* q = wasm_rt_dax_enter2(
+      WASM_RT_DAX_VIEW(dest), dest_addr, WASM_RT_DAX_VIEW(src), src_addr, n);
+  memmove((void*)(uintptr_t)&dest->data[dest_addr],
+          (const void*)(uintptr_t)&src->data[src_addr], n);
+  wasm_rt_dax_exit(q);
+#else
   MEM_RANGE_CHECK(dest, dest_addr, n, true);
   MEM_RANGE_CHECK(src, src_addr, n, false);
   memmove((void*)(uintptr_t)&dest->data[dest_addr],
           (const void*)(uintptr_t)&src->data[src_addr], n);
+#endif
 }
 
 static inline void memory_copy_shared_src_unshared(wasm_rt_shared_memory_t* dest,
@@ -956,9 +1332,21 @@ static inline void memory_copy_shared_src_unshared(wasm_rt_shared_memory_t* dest
                                                    u64 dest_addr,
                                                    u64 src_addr,
                                                    u64 n) {
+#ifdef WASM_RT_DAX
+  if (LIKELY(n <= dest->size && dest_addr <= dest->size - n &&
+             n <= src->size && src_addr <= src->size - n)) {
+    memmove((void*)(uintptr_t)&dest->data[dest_addr], &src->data[src_addr], n);
+    return;
+  }
+  wasm_rt_dax_quiesce_t* q = wasm_rt_dax_enter2(
+      WASM_RT_DAX_VIEW(dest), dest_addr, WASM_RT_DAX_VIEW(src), src_addr, n);
+  memmove((void*)(uintptr_t)&dest->data[dest_addr], &src->data[src_addr], n);
+  wasm_rt_dax_exit(q);
+#else
   MEM_RANGE_CHECK(dest, dest_addr, n, true);
   MEM_RANGE_CHECK(src, src_addr, n, false);
   memmove((void*)(uintptr_t)&dest->data[dest_addr], &src->data[src_addr], n);
+#endif
 }
 
 static inline void memory_copy_unshared_src_shared(
@@ -967,10 +1355,24 @@ static inline void memory_copy_unshared_src_shared(
     u64 dest_addr,
     u64 src_addr,
     u64 n) {
+#ifdef WASM_RT_DAX
+  if (LIKELY(n <= dest->size && dest_addr <= dest->size - n &&
+             n <= src->size && src_addr <= src->size - n)) {
+    memmove(&dest->data[dest_addr],
+            (const void*)(uintptr_t)&src->data[src_addr], n);
+    return;
+  }
+  wasm_rt_dax_quiesce_t* q = wasm_rt_dax_enter2(
+      WASM_RT_DAX_VIEW(dest), dest_addr, WASM_RT_DAX_VIEW(src), src_addr, n);
+  memmove(&dest->data[dest_addr],
+          (const void*)(uintptr_t)&src->data[src_addr], n);
+  wasm_rt_dax_exit(q);
+#else
   MEM_RANGE_CHECK(dest, dest_addr, n, true);
   MEM_RANGE_CHECK(src, src_addr, n, false);
   memmove(&dest->data[dest_addr],
           (const void*)(uintptr_t)&src->data[src_addr], n);
+#endif
 }
 
 static inline void memory_init_shared(wasm_rt_shared_memory_t* dest,

@@ -526,6 +526,50 @@ typedef void (*wasm_rt_dax_fault_cb_t)(void* ctx,
                                        uint64_t dax_offset,
                                        uint32_t access_size,
                                        bool is_write);
+
+#define WASM_RT_DAX_MAX_SLOTS 32u
+
+/** Per-vCPU cache-line padded DAX reader slot (Dekker paired with freeze). */
+typedef struct wasm_rt_dax_quiesce_slot {
+  uint32_t active;
+  uint8_t pad[60];
+} wasm_rt_dax_quiesce_slot_t;
+
+/** Shared SMP DAX quiesce state owned by the host VM. */
+typedef struct wasm_rt_dax_quiesce {
+  uint32_t freeze;
+  uint32_t num_slots;
+  void (*wait_unfrozen)(void* ctx);
+  void* wait_ctx;
+  wasm_rt_dax_quiesce_slot_t slots[WASM_RT_DAX_MAX_SLOTS];
+} wasm_rt_dax_quiesce_t;
+
+#if defined(__cplusplus)
+extern thread_local uint32_t wasm_rt_dax_slot;
+#else
+extern _Thread_local uint32_t wasm_rt_dax_slot;
+#endif
+
+/**
+ * The DAX window's state, in both kinds of Memory object: a shared memory's
+ * (an SMP kernel's, one instance per CPU) faults its window as an unshared one
+ * does.
+ */
+#define WASM_RT_DAX_FIELDS                \
+  uint64_t dax_ram_limit;                 \
+  uint64_t dax_total_size;                \
+  uint8_t* dax_state_table;               \
+  size_t dax_state_table_len;             \
+  uint32_t* dax_dirty_list;               \
+  uint32_t* dax_dirty_count;              \
+  uint32_t dax_dirty_cap;                 \
+  wasm_rt_dax_fault_cb_t dax_fault_cb;    \
+  void* dax_fault_ctx;                    \
+  wasm_rt_dax_quiesce_t* dax_quiesce;     \
+  bool dax_fast_wp_dirty_list;            \
+  bool dax_read_only;
+#else
+#define WASM_RT_DAX_FIELDS
 #endif
 
 /** A Memory object. */
@@ -543,19 +587,7 @@ typedef struct {
   uint64_t size;
   /** Is this memory indexed by u64 (as opposed to default u32) */
   bool is64;
-#ifdef WASM_RT_DAX
-  uint64_t dax_ram_limit;
-  uint64_t dax_total_size;
-  uint8_t* dax_state_table;
-  size_t dax_state_table_len;
-  uint32_t* dax_dirty_list;
-  uint32_t* dax_dirty_count;
-  uint32_t dax_dirty_cap;
-  wasm_rt_dax_fault_cb_t dax_fault_cb;
-  void* dax_fault_ctx;
-  bool dax_fast_wp_dirty_list;
-  bool dax_read_only;
-#endif
+  WASM_RT_DAX_FIELDS
 } wasm_rt_memory_t;
 
 #ifdef WASM_RT_C11_AVAILABLE
@@ -590,6 +622,7 @@ typedef struct {
   uint64_t ram_size;
   /** Lock used to ensure operations such as memory grow are threadsafe */
   WASM_RT_MUTEX mem_lock;
+  WASM_RT_DAX_FIELDS
 } wasm_rt_shared_memory_t;
 #endif
 
