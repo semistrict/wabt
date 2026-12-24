@@ -1,6 +1,87 @@
 const char* s_atomicops_source_declarations = R"w2c_template(#include <stdatomic.h>
 )w2c_template"
 R"w2c_template(
+#if defined(WASM_RT_TSAN) && WASM_RT_TSAN
+)w2c_template"
+R"w2c_template(#include <sanitizer/tsan_interface_atomic.h>
+)w2c_template"
+R"w2c_template(#define WASM_RT_TSAN_ATOM_u8  __tsan_atomic8
+)w2c_template"
+R"w2c_template(#define WASM_RT_TSAN_ATOM_u16 __tsan_atomic16
+)w2c_template"
+R"w2c_template(#define WASM_RT_TSAN_ATOM_u32 __tsan_atomic32
+)w2c_template"
+R"w2c_template(#define WASM_RT_TSAN_ATOM_u64 __tsan_atomic64
+)w2c_template"
+R"w2c_template(#define WASM_RT_TSAN_OP_u8(op)  __tsan_atomic8_##op
+)w2c_template"
+R"w2c_template(#define WASM_RT_TSAN_OP_u16(op) __tsan_atomic16_##op
+)w2c_template"
+R"w2c_template(#define WASM_RT_TSAN_OP_u32(op) __tsan_atomic32_##op
+)w2c_template"
+R"w2c_template(#define WASM_RT_TSAN_OP_u64(op) __tsan_atomic64_##op
+)w2c_template"
+R"w2c_template(#define WASM_RT_ATOMIC_LOAD_SC(t, ptr)                                      \
+)w2c_template"
+R"w2c_template(  ((t)WASM_RT_TSAN_OP_##t(load)(                                            \
+)w2c_template"
+R"w2c_template(      (const volatile WASM_RT_TSAN_ATOM_##t*)(ptr),                         \
+)w2c_template"
+R"w2c_template(      __tsan_memory_order_seq_cst))
+)w2c_template"
+R"w2c_template(#define WASM_RT_ATOMIC_STORE_SC(t, ptr, val)                                \
+)w2c_template"
+R"w2c_template(  WASM_RT_TSAN_OP_##t(store)((volatile WASM_RT_TSAN_ATOM_##t*)(ptr),        \
+)w2c_template"
+R"w2c_template(                             (WASM_RT_TSAN_ATOM_##t)(val),                  \
+)w2c_template"
+R"w2c_template(                             __tsan_memory_order_seq_cst)
+)w2c_template"
+R"w2c_template(#define WASM_RT_ATOMIC_XCHG_SC(t, ptr, val)                                 \
+)w2c_template"
+R"w2c_template(  ((t)WASM_RT_TSAN_OP_##t(exchange)((volatile WASM_RT_TSAN_ATOM_##t*)(ptr), \
+)w2c_template"
+R"w2c_template(                                    (WASM_RT_TSAN_ATOM_##t)(val),           \
+)w2c_template"
+R"w2c_template(                                    __tsan_memory_order_seq_cst))
+)w2c_template"
+R"w2c_template(#define WASM_RT_ATOMIC_CMP_XCHG_SC(t, ptr, exp_ptr, rep)                    \
+)w2c_template"
+R"w2c_template(  do {                                                                      \
+)w2c_template"
+R"w2c_template(    WASM_RT_TSAN_ATOM_##t tsan_exp_ = (WASM_RT_TSAN_ATOM_##t)(*(exp_ptr));  \
+)w2c_template"
+R"w2c_template(    WASM_RT_TSAN_OP_##t(compare_exchange_strong)(                           \
+)w2c_template"
+R"w2c_template(        (volatile WASM_RT_TSAN_ATOM_##t*)(ptr), &tsan_exp_,                 \
+)w2c_template"
+R"w2c_template(        (WASM_RT_TSAN_ATOM_##t)(rep), __tsan_memory_order_seq_cst,          \
+)w2c_template"
+R"w2c_template(        __tsan_memory_order_seq_cst);                                       \
+)w2c_template"
+R"w2c_template(    *(exp_ptr) = (t)tsan_exp_;                                              \
+)w2c_template"
+R"w2c_template(  } while (0)
+)w2c_template"
+R"w2c_template(#else
+)w2c_template"
+R"w2c_template(#define WASM_RT_ATOMIC_LOAD_SC(t, ptr) atomic_load((_Atomic t*)(ptr))
+)w2c_template"
+R"w2c_template(#define WASM_RT_ATOMIC_STORE_SC(t, ptr, val) \
+)w2c_template"
+R"w2c_template(  atomic_store((_Atomic t*)(ptr), (val))
+)w2c_template"
+R"w2c_template(#define WASM_RT_ATOMIC_XCHG_SC(t, ptr, val) \
+)w2c_template"
+R"w2c_template(  atomic_exchange((_Atomic t*)(ptr), (val))
+)w2c_template"
+R"w2c_template(#define WASM_RT_ATOMIC_CMP_XCHG_SC(t, ptr, exp_ptr, rep) \
+)w2c_template"
+R"w2c_template(  atomic_compare_exchange_strong((_Atomic t*)(ptr), (exp_ptr), (rep))
+)w2c_template"
+R"w2c_template(#endif
+)w2c_template"
+R"w2c_template(
 #ifndef WASM_RT_C11_AVAILABLE
 )w2c_template"
 R"w2c_template(#error "C11 is required for Wasm threads and shared memory support"
@@ -260,7 +341,7 @@ R"w2c_template(      u64 addr) {                                                
 )w2c_template"
 R"w2c_template(    ATOMIC_ALIGNMENT_CHECK(addr, t1);                                         \
 )w2c_template"
-R"w2c_template(    t1 result = atomic_load((_Atomic t1*)MEM_ADDR_ATOMIC(mem, addr));          \
+R"w2c_template(    t1 result = WASM_RT_ATOMIC_LOAD_SC(t1, MEM_ADDR_ATOMIC(mem, addr));       \
 )w2c_template"
 R"w2c_template(    t3 ret = (t3)(t2)WASM_ADJUST_ENDIAN_##t1(result);                         \
 )w2c_template"
@@ -316,7 +397,7 @@ R"w2c_template(    ATOMIC_ALIGNMENT_CHECK(addr, t1);                            
 )w2c_template"
 R"w2c_template(    t1 wrapped = WASM_ADJUST_ENDIAN_##t1((t1)value);                          \
 )w2c_template"
-R"w2c_template(    atomic_store((_Atomic t1*)MEM_ADDR_ATOMIC(mem, addr), wrapped);            \
+R"w2c_template(    WASM_RT_ATOMIC_STORE_SC(t1, MEM_ADDR_ATOMIC(mem, addr), wrapped);         \
 )w2c_template"
 R"w2c_template(  }                                                                           \
 )w2c_template"
@@ -350,7 +431,7 @@ R"w2c_template(#define WASM_RT_ATOMIC_RMW(t, ptr, value, opname, op, ret)    \
 )w2c_template"
 R"w2c_template(  do {                                                        \
 )w2c_template"
-R"w2c_template(    t raw = atomic_load(ptr);                                 \
+R"w2c_template(    t raw = WASM_RT_ATOMIC_LOAD_SC(t, ptr);                   \
 )w2c_template"
 R"w2c_template(    while (1) {                                               \
 )w2c_template"
@@ -358,7 +439,11 @@ R"w2c_template(      ret = WASM_ADJUST_ENDIAN_##t(raw);                      \
 )w2c_template"
 R"w2c_template(      t new_raw = WASM_ADJUST_ENDIAN_##t((ret)op(value));     \
 )w2c_template"
-R"w2c_template(      if (atomic_compare_exchange_weak(ptr, &raw, new_raw)) { \
+R"w2c_template(      t prev_raw = raw;                                       \
+)w2c_template"
+R"w2c_template(      WASM_RT_ATOMIC_CMP_XCHG_SC(t, ptr, &raw, new_raw);      \
+)w2c_template"
+R"w2c_template(      if (raw == prev_raw) {                                  \
 )w2c_template"
 R"w2c_template(        break;                                                \
 )w2c_template"
@@ -368,11 +453,21 @@ R"w2c_template(    }                                                         \
 )w2c_template"
 R"w2c_template(  } while (0)
 )w2c_template"
+R"w2c_template(#elif defined(WASM_RT_TSAN) && WASM_RT_TSAN
+)w2c_template"
+R"w2c_template(#define WASM_RT_ATOMIC_RMW(t, ptr, value, opname, op, ret)                  \
+)w2c_template"
+R"w2c_template(  ret = (t)WASM_RT_TSAN_OP_##t(opname)(                                     \
+)w2c_template"
+R"w2c_template(      (volatile WASM_RT_TSAN_ATOM_##t*)(ptr),                               \
+)w2c_template"
+R"w2c_template(      (WASM_RT_TSAN_ATOM_##t)(value), __tsan_memory_order_seq_cst)
+)w2c_template"
 R"w2c_template(#else
 )w2c_template"
 R"w2c_template(#define WASM_RT_ATOMIC_RMW(t, ptr, value, opname, op, ret) \
 )w2c_template"
-R"w2c_template(  ret = atomic_##opname(ptr, value)
+R"w2c_template(  ret = atomic_##opname((_Atomic t*)(ptr), value)
 )w2c_template"
 R"w2c_template(#endif
 )w2c_template"
@@ -417,9 +512,9 @@ R"w2c_template(    t1 wrapped = (t1)value;                                      
 )w2c_template"
 R"w2c_template(    t1 ret;                                                                   \
 )w2c_template"
-R"w2c_template(    WASM_RT_ATOMIC_RMW(t1, (_Atomic t1*)MEM_ADDR_ATOMIC(mem, addr), wrapped,   \
+R"w2c_template(    WASM_RT_ATOMIC_RMW(t1, MEM_ADDR_ATOMIC(mem, addr), wrapped, opname, op,   \
 )w2c_template"
-R"w2c_template(                       opname, op, ret);                                      \
+R"w2c_template(                       ret);                                                  \
 )w2c_template"
 R"w2c_template(    return (t2)ret;                                                           \
 )w2c_template"
@@ -537,7 +632,7 @@ R"w2c_template(    ATOMIC_ALIGNMENT_CHECK(addr, t1);                            
 )w2c_template"
 R"w2c_template(    t1 wrapped = WASM_ADJUST_ENDIAN_##t1((t1)value);                           \
 )w2c_template"
-R"w2c_template(    t1 ret = atomic_##opname((_Atomic t1*)MEM_ADDR_ATOMIC(mem, addr), wrapped); \
+R"w2c_template(    t1 ret = WASM_RT_ATOMIC_XCHG_SC(t1, MEM_ADDR_ATOMIC(mem, addr), wrapped);  \
 )w2c_template"
 R"w2c_template(    return (t2)WASM_ADJUST_ENDIAN_##t1(ret);                                   \
 )w2c_template"
@@ -605,9 +700,9 @@ R"w2c_template(    t2 expected_wrapped = WASM_ADJUST_ENDIAN_##t2((t2)expected); 
 )w2c_template"
 R"w2c_template(    t2 replacement_wrapped = WASM_ADJUST_ENDIAN_##t2((t2)replacement);        \
 )w2c_template"
-R"w2c_template(    atomic_compare_exchange_strong((_Atomic t2*)MEM_ADDR_ATOMIC(mem, addr),    \
+R"w2c_template(    WASM_RT_ATOMIC_CMP_XCHG_SC(t2, MEM_ADDR_ATOMIC(mem, addr),                \
 )w2c_template"
-R"w2c_template(                                   &expected_wrapped, replacement_wrapped);   \
+R"w2c_template(                               &expected_wrapped, replacement_wrapped);       \
 )w2c_template"
 R"w2c_template(    return (t1)WASM_ADJUST_ENDIAN_##t2(expected_wrapped);                     \
 )w2c_template"
@@ -813,6 +908,14 @@ R"w2c_template(}
 R"w2c_template(DEF_MEM_CHECKS1(memory_atomic_notify_shared, _shared_, u32, return, u32, u32)
 )w2c_template"
 R"w2c_template(
-#define atomic_fence() atomic_thread_fence(memory_order_seq_cst)
+#if defined(WASM_RT_TSAN) && WASM_RT_TSAN
+)w2c_template"
+R"w2c_template(#define atomic_fence() __tsan_atomic_thread_fence(__tsan_memory_order_seq_cst)
+)w2c_template"
+R"w2c_template(#else
+)w2c_template"
+R"w2c_template(#define atomic_fence() atomic_thread_fence(memory_order_seq_cst)
+)w2c_template"
+R"w2c_template(#endif
 )w2c_template"
 ;

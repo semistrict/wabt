@@ -244,6 +244,251 @@ R"w2c_template(      TRAP(OOB);                                 \
 R"w2c_template(  } while (0);
 )w2c_template"
 R"w2c_template(
+#if defined(WASM_RT_TSAN) && WASM_RT_TSAN
+)w2c_template"
+R"w2c_template(#include <sanitizer/tsan_interface_atomic.h>
+)w2c_template"
+R"w2c_template(#define WASM_RT_DAX_LOAD_U32_SC(p) \
+)w2c_template"
+R"w2c_template(  ((uint32_t)__tsan_atomic32_load((const volatile __tsan_atomic32*)(p), \
+)w2c_template"
+R"w2c_template(                                  __tsan_memory_order_seq_cst))
+)w2c_template"
+R"w2c_template(#define WASM_RT_DAX_STORE_U32_SC(p, v) \
+)w2c_template"
+R"w2c_template(  __tsan_atomic32_store((volatile __tsan_atomic32*)(p), \
+)w2c_template"
+R"w2c_template(                        (__tsan_atomic32)(v), __tsan_memory_order_seq_cst)
+)w2c_template"
+R"w2c_template(#define WASM_RT_DAX_STORE_U32_REL(p, v) \
+)w2c_template"
+R"w2c_template(  __tsan_atomic32_store((volatile __tsan_atomic32*)(p), \
+)w2c_template"
+R"w2c_template(                        (__tsan_atomic32)(v), __tsan_memory_order_release)
+)w2c_template"
+R"w2c_template(#define WASM_RT_DAX_LOAD_U8_ACQ(p) \
+)w2c_template"
+R"w2c_template(  ((uint8_t)__tsan_atomic8_load((const volatile __tsan_atomic8*)(p), \
+)w2c_template"
+R"w2c_template(                                __tsan_memory_order_acquire))
+)w2c_template"
+R"w2c_template(#define WASM_RT_DAX_CAS_U8_ACQ_REL(p, exp_ptr, des) \
+)w2c_template"
+R"w2c_template(  ({ \
+)w2c_template"
+R"w2c_template(    __tsan_atomic8 tsan_e_ = (__tsan_atomic8)(*(exp_ptr)); \
+)w2c_template"
+R"w2c_template(    int tsan_ok_ = __tsan_atomic8_compare_exchange_strong( \
+)w2c_template"
+R"w2c_template(        (volatile __tsan_atomic8*)(p), &tsan_e_, (__tsan_atomic8)(des), \
+)w2c_template"
+R"w2c_template(        __tsan_memory_order_acq_rel, __tsan_memory_order_acquire); \
+)w2c_template"
+R"w2c_template(    *(exp_ptr) = (uint8_t)tsan_e_; \
+)w2c_template"
+R"w2c_template(    tsan_ok_ != 0; \
+)w2c_template"
+R"w2c_template(  })
+)w2c_template"
+R"w2c_template(#define WASM_RT_DAX_FETCH_ADD_U32_ACQ_REL(p, v) \
+)w2c_template"
+R"w2c_template(  ((uint32_t)__tsan_atomic32_fetch_add((volatile __tsan_atomic32*)(p), \
+)w2c_template"
+R"w2c_template(                                       (__tsan_atomic32)(v), \
+)w2c_template"
+R"w2c_template(                                       __tsan_memory_order_acq_rel))
+)w2c_template"
+R"w2c_template(
+/*
+)w2c_template"
+R"w2c_template( * Uninstrumented uk*.c bulk memory ops (memory.fill / memory.copy / memory.init):
+)w2c_template"
+R"w2c_template( * plain Wasm scalar loads/stores in uk*.c are intentionally uninstrumented so
+)w2c_template"
+R"w2c_template( * Linux's READ_ONCE/WRITE_ONCE and KCSAN-annotated data_race() struct copies
+)w2c_template"
+R"w2c_template( * (e.g. arch_dup_task_struct, sk_clone) do not trigger false TSan reports.
+)w2c_template"
+R"w2c_template( * Calling libc memset/memmove/memcpy directly from uk*.c still hits TSan's libc
+)w2c_template"
+R"w2c_template( * interceptors; use volatile word/byte loops so bulk plain loads/stores match
+)w2c_template"
+R"w2c_template( * scalar plain loads/stores, while Wasm atomics and DAX quiesce atomics flow
+)w2c_template"
+R"w2c_template( * through __tsan_atomic* to preserve every synchronization edge for gpl/host
+)w2c_template"
+R"w2c_template( * and wasm-rt with zero TSan suppressions.
+)w2c_template"
+R"w2c_template( */
+)w2c_template"
+R"w2c_template(typedef uint64_t __attribute__((aligned(1), may_alias)) wasm_rt_unaligned_u64;
+)w2c_template"
+R"w2c_template(
+static inline void wasm_rt_bulk_memset(void* dst, int val, size_t n) {
+)w2c_template"
+R"w2c_template(  volatile uint8_t* d = (volatile uint8_t*)dst;
+)w2c_template"
+R"w2c_template(  uint8_t b = (uint8_t)val;
+)w2c_template"
+R"w2c_template(  if (n >= 8) {
+)w2c_template"
+R"w2c_template(    uint64_t w = (uint64_t)b * 0x0101010101010101ULL;
+)w2c_template"
+R"w2c_template(    while (n >= 8) {
+)w2c_template"
+R"w2c_template(      *(volatile wasm_rt_unaligned_u64*)d = w;
+)w2c_template"
+R"w2c_template(      d += 8;
+)w2c_template"
+R"w2c_template(      n -= 8;
+)w2c_template"
+R"w2c_template(    }
+)w2c_template"
+R"w2c_template(  }
+)w2c_template"
+R"w2c_template(  while (n--) {
+)w2c_template"
+R"w2c_template(    *d++ = b;
+)w2c_template"
+R"w2c_template(  }
+)w2c_template"
+R"w2c_template(}
+)w2c_template"
+R"w2c_template(
+static inline void wasm_rt_bulk_memcpy(void* dst, const void* src, size_t n) {
+)w2c_template"
+R"w2c_template(  volatile uint8_t* d = (volatile uint8_t*)dst;
+)w2c_template"
+R"w2c_template(  const volatile uint8_t* s = (const volatile uint8_t*)src;
+)w2c_template"
+R"w2c_template(  while (n >= 8) {
+)w2c_template"
+R"w2c_template(    *(volatile wasm_rt_unaligned_u64*)d =
+)w2c_template"
+R"w2c_template(        *(const volatile wasm_rt_unaligned_u64*)s;
+)w2c_template"
+R"w2c_template(    d += 8;
+)w2c_template"
+R"w2c_template(    s += 8;
+)w2c_template"
+R"w2c_template(    n -= 8;
+)w2c_template"
+R"w2c_template(  }
+)w2c_template"
+R"w2c_template(  while (n--) {
+)w2c_template"
+R"w2c_template(    *d++ = *s++;
+)w2c_template"
+R"w2c_template(  }
+)w2c_template"
+R"w2c_template(}
+)w2c_template"
+R"w2c_template(
+static inline void wasm_rt_bulk_memmove(void* dst, const void* src, size_t n) {
+)w2c_template"
+R"w2c_template(  uintptr_t da = (uintptr_t)dst;
+)w2c_template"
+R"w2c_template(  uintptr_t sa = (uintptr_t)src;
+)w2c_template"
+R"w2c_template(  if (da == sa || n == 0) {
+)w2c_template"
+R"w2c_template(    return;
+)w2c_template"
+R"w2c_template(  }
+)w2c_template"
+R"w2c_template(  if (da < sa || da - sa >= n) {
+)w2c_template"
+R"w2c_template(    volatile uint8_t* d = (volatile uint8_t*)dst;
+)w2c_template"
+R"w2c_template(    const volatile uint8_t* s = (const volatile uint8_t*)src;
+)w2c_template"
+R"w2c_template(    if (da > sa || sa - da >= 8) {
+)w2c_template"
+R"w2c_template(      while (n >= 8) {
+)w2c_template"
+R"w2c_template(        *(volatile wasm_rt_unaligned_u64*)d =
+)w2c_template"
+R"w2c_template(            *(const volatile wasm_rt_unaligned_u64*)s;
+)w2c_template"
+R"w2c_template(        d += 8;
+)w2c_template"
+R"w2c_template(        s += 8;
+)w2c_template"
+R"w2c_template(        n -= 8;
+)w2c_template"
+R"w2c_template(      }
+)w2c_template"
+R"w2c_template(    }
+)w2c_template"
+R"w2c_template(    while (n--) {
+)w2c_template"
+R"w2c_template(      *d++ = *s++;
+)w2c_template"
+R"w2c_template(    }
+)w2c_template"
+R"w2c_template(  } else {
+)w2c_template"
+R"w2c_template(    volatile uint8_t* d = (volatile uint8_t*)dst + n;
+)w2c_template"
+R"w2c_template(    const volatile uint8_t* s = (const volatile uint8_t*)src + n;
+)w2c_template"
+R"w2c_template(    if (da - sa >= 8) {
+)w2c_template"
+R"w2c_template(      while (n >= 8) {
+)w2c_template"
+R"w2c_template(        d -= 8;
+)w2c_template"
+R"w2c_template(        s -= 8;
+)w2c_template"
+R"w2c_template(        *(volatile wasm_rt_unaligned_u64*)d =
+)w2c_template"
+R"w2c_template(            *(const volatile wasm_rt_unaligned_u64*)s;
+)w2c_template"
+R"w2c_template(        n -= 8;
+)w2c_template"
+R"w2c_template(      }
+)w2c_template"
+R"w2c_template(    }
+)w2c_template"
+R"w2c_template(    while (n--) {
+)w2c_template"
+R"w2c_template(      *--d = *--s;
+)w2c_template"
+R"w2c_template(    }
+)w2c_template"
+R"w2c_template(  }
+)w2c_template"
+R"w2c_template(}
+)w2c_template"
+R"w2c_template(#else
+)w2c_template"
+R"w2c_template(#define WASM_RT_DAX_LOAD_U32_SC(p) __atomic_load_n((p), __ATOMIC_SEQ_CST)
+)w2c_template"
+R"w2c_template(#define WASM_RT_DAX_STORE_U32_SC(p, v) __atomic_store_n((p), (v), __ATOMIC_SEQ_CST)
+)w2c_template"
+R"w2c_template(#define WASM_RT_DAX_STORE_U32_REL(p, v) __atomic_store_n((p), (v), __ATOMIC_RELEASE)
+)w2c_template"
+R"w2c_template(#define WASM_RT_DAX_LOAD_U8_ACQ(p) __atomic_load_n((p), __ATOMIC_ACQUIRE)
+)w2c_template"
+R"w2c_template(#define WASM_RT_DAX_CAS_U8_ACQ_REL(p, exp_ptr, des) \
+)w2c_template"
+R"w2c_template(  __atomic_compare_exchange_n((p), (exp_ptr), (des), false, __ATOMIC_ACQ_REL, \
+)w2c_template"
+R"w2c_template(                              __ATOMIC_ACQUIRE)
+)w2c_template"
+R"w2c_template(#define WASM_RT_DAX_FETCH_ADD_U32_ACQ_REL(p, v) \
+)w2c_template"
+R"w2c_template(  __atomic_fetch_add((p), (v), __ATOMIC_ACQ_REL)
+)w2c_template"
+R"w2c_template(#define wasm_rt_bulk_memset(dst, val, n) memset((dst), (val), (n))
+)w2c_template"
+R"w2c_template(#define wasm_rt_bulk_memcpy(dst, src, n) wasm_rt_memcpy((dst), (src), (n))
+)w2c_template"
+R"w2c_template(#define wasm_rt_bulk_memmove(dst, src, n) memmove((dst), (src), (n))
+)w2c_template"
+R"w2c_template(#endif
+)w2c_template"
+R"w2c_template(
 #ifdef WASM_RT_DAX
 )w2c_template"
 R"w2c_template(/*
@@ -340,13 +585,13 @@ R"w2c_template(    slot = 0;
 )w2c_template"
 R"w2c_template(  for (;;) {
 )w2c_template"
-R"w2c_template(    __atomic_store_n(&q->slots[slot].active, 1u, __ATOMIC_SEQ_CST);
+R"w2c_template(    WASM_RT_DAX_STORE_U32_SC(&q->slots[slot].active, 1u);
 )w2c_template"
-R"w2c_template(    if (LIKELY(__atomic_load_n(&q->freeze, __ATOMIC_SEQ_CST) == 0u))
+R"w2c_template(    if (LIKELY(WASM_RT_DAX_LOAD_U32_SC(&q->freeze) == 0u))
 )w2c_template"
 R"w2c_template(      return;
 )w2c_template"
-R"w2c_template(    __atomic_store_n(&q->slots[slot].active, 0u, __ATOMIC_RELEASE);
+R"w2c_template(    WASM_RT_DAX_STORE_U32_REL(&q->slots[slot].active, 0u);
 )w2c_template"
 R"w2c_template(    if (q->wait_unfrozen)
 )w2c_template"
@@ -369,7 +614,7 @@ R"w2c_template(  if (UNLIKELY(slot >= WASM_RT_DAX_MAX_SLOTS))
 )w2c_template"
 R"w2c_template(    slot = 0;
 )w2c_template"
-R"w2c_template(  __atomic_store_n(&q->slots[slot].active, 0u, __ATOMIC_RELEASE);
+R"w2c_template(  WASM_RT_DAX_STORE_U32_REL(&q->slots[slot].active, 0u);
 )w2c_template"
 R"w2c_template(}
 )w2c_template"
@@ -448,7 +693,7 @@ R"w2c_template(  uint64_t last_pfn = (dax_off + len - 1) >> 12;
 )w2c_template"
 R"w2c_template(  for (uint64_t pfn = first_pfn; pfn <= last_pfn; pfn++) {
 )w2c_template"
-R"w2c_template(    uint8_t st = __atomic_load_n(&v->dax_state_table[pfn], __ATOMIC_ACQUIRE);
+R"w2c_template(    uint8_t st = WASM_RT_DAX_LOAD_U8_ACQ(&v->dax_state_table[pfn]);
 )w2c_template"
 R"w2c_template(    if (UNLIKELY(st == 0)) {
 )w2c_template"
@@ -470,15 +715,13 @@ R"w2c_template(      if (v->dax_fast_wp_dirty_list) {
 )w2c_template"
 R"w2c_template(        uint8_t expected = 1;
 )w2c_template"
-R"w2c_template(        if (__atomic_compare_exchange_n(&v->dax_state_table[pfn], &expected, 2,
+R"w2c_template(        if (WASM_RT_DAX_CAS_U8_ACQ_REL(&v->dax_state_table[pfn], &expected,
 )w2c_template"
-R"w2c_template(                                        false, __ATOMIC_ACQ_REL,
-)w2c_template"
-R"w2c_template(                                        __ATOMIC_ACQUIRE)) {
+R"w2c_template(                                       2)) {
 )w2c_template"
 R"w2c_template(          uint32_t idx =
 )w2c_template"
-R"w2c_template(              __atomic_fetch_add(v->dax_dirty_count, 1u, __ATOMIC_ACQ_REL);
+R"w2c_template(              WASM_RT_DAX_FETCH_ADD_U32_ACQ_REL(v->dax_dirty_count, 1u);
 )w2c_template"
 R"w2c_template(          if (idx < v->dax_dirty_cap)
 )w2c_template"
@@ -537,7 +780,7 @@ R"w2c_template(  v->dax_fault_cb(v->dax_fault_ctx, foff, fsz, is_write);
 )w2c_template"
 R"w2c_template(  uint8_t st =
 )w2c_template"
-R"w2c_template(      __atomic_load_n(&v->dax_state_table[foff >> 12], __ATOMIC_ACQUIRE);
+R"w2c_template(      WASM_RT_DAX_LOAD_U8_ACQ(&v->dax_state_table[foff >> 12]);
 )w2c_template"
 R"w2c_template(  if (UNLIKELY(st == 0 || (is_write && !v->dax_fast_wp_dirty_list && st != 2))) {
 )w2c_template"
@@ -1156,7 +1399,7 @@ R"w2c_template(    return;
 )w2c_template"
 R"w2c_template(  }
 )w2c_template"
-R"w2c_template(  wasm_rt_memcpy(dest, src, n);
+R"w2c_template(  wasm_rt_bulk_memcpy(dest, src, n);
 )w2c_template"
 R"w2c_template(}
 )w2c_template"
@@ -2376,7 +2619,7 @@ R"w2c_template(#ifdef WASM_RT_DAX
 )w2c_template"
 R"w2c_template(  if (LIKELY(n <= mem->size && d <= mem->size - n)) {
 )w2c_template"
-R"w2c_template(    memset(&mem->data[d], val, n);
+R"w2c_template(    wasm_rt_bulk_memset(&mem->data[d], val, n);
 )w2c_template"
 R"w2c_template(    return;
 )w2c_template"
@@ -2384,7 +2627,7 @@ R"w2c_template(  }
 )w2c_template"
 R"w2c_template(  wasm_rt_dax_quiesce_t* q = WASM_RT_DAX_ENTER(mem, d, n, true);
 )w2c_template"
-R"w2c_template(  memset(&mem->data[d], val, n);
+R"w2c_template(  wasm_rt_bulk_memset(&mem->data[d], val, n);
 )w2c_template"
 R"w2c_template(  wasm_rt_dax_exit(q);
 )w2c_template"
@@ -2392,7 +2635,7 @@ R"w2c_template(#else
 )w2c_template"
 R"w2c_template(  MEM_RANGE_CHECK(mem, d, n, true);
 )w2c_template"
-R"w2c_template(  memset(&mem->data[d], val, n);
+R"w2c_template(  wasm_rt_bulk_memset(&mem->data[d], val, n);
 )w2c_template"
 R"w2c_template(#endif
 )w2c_template"
@@ -2415,7 +2658,7 @@ R"w2c_template(  if (LIKELY(n <= dest->size && dest_addr <= dest->size - n &&
 )w2c_template"
 R"w2c_template(             n <= src->size && src_addr <= src->size - n)) {
 )w2c_template"
-R"w2c_template(    memmove(&dest->data[dest_addr], &src->data[src_addr], n);
+R"w2c_template(    wasm_rt_bulk_memmove(&dest->data[dest_addr], &src->data[src_addr], n);
 )w2c_template"
 R"w2c_template(    return;
 )w2c_template"
@@ -2425,7 +2668,7 @@ R"w2c_template(  wasm_rt_dax_quiesce_t* q = wasm_rt_dax_enter2(
 )w2c_template"
 R"w2c_template(      WASM_RT_DAX_VIEW(dest), dest_addr, WASM_RT_DAX_VIEW(src), src_addr, n);
 )w2c_template"
-R"w2c_template(  memmove(&dest->data[dest_addr], &src->data[src_addr], n);
+R"w2c_template(  wasm_rt_bulk_memmove(&dest->data[dest_addr], &src->data[src_addr], n);
 )w2c_template"
 R"w2c_template(  wasm_rt_dax_exit(q);
 )w2c_template"
@@ -2435,7 +2678,7 @@ R"w2c_template(  MEM_RANGE_CHECK(dest, dest_addr, n, true);
 )w2c_template"
 R"w2c_template(  MEM_RANGE_CHECK(src, src_addr, n, false);
 )w2c_template"
-R"w2c_template(  memmove(&dest->data[dest_addr], &src->data[src_addr], n);
+R"w2c_template(  wasm_rt_bulk_memmove(&dest->data[dest_addr], &src->data[src_addr], n);
 )w2c_template"
 R"w2c_template(#endif
 )w2c_template"
@@ -2477,7 +2720,7 @@ R"w2c_template(#ifdef WASM_RT_DAX
 )w2c_template"
 R"w2c_template(  if (LIKELY(n <= mem->size && d <= mem->size - n)) {
 )w2c_template"
-R"w2c_template(    memset((void*)(uintptr_t)&mem->data[d], val, n);
+R"w2c_template(    wasm_rt_bulk_memset((void*)(uintptr_t)&mem->data[d], val, n);
 )w2c_template"
 R"w2c_template(    return;
 )w2c_template"
@@ -2485,7 +2728,7 @@ R"w2c_template(  }
 )w2c_template"
 R"w2c_template(  wasm_rt_dax_quiesce_t* q = WASM_RT_DAX_ENTER(mem, d, n, true);
 )w2c_template"
-R"w2c_template(  memset((void*)(uintptr_t)&mem->data[d], val, n);
+R"w2c_template(  wasm_rt_bulk_memset((void*)(uintptr_t)&mem->data[d], val, n);
 )w2c_template"
 R"w2c_template(  wasm_rt_dax_exit(q);
 )w2c_template"
@@ -2493,7 +2736,7 @@ R"w2c_template(#else
 )w2c_template"
 R"w2c_template(  MEM_RANGE_CHECK(mem, d, n, true);
 )w2c_template"
-R"w2c_template(  memset((void*)(uintptr_t)&mem->data[d], val, n);
+R"w2c_template(  wasm_rt_bulk_memset((void*)(uintptr_t)&mem->data[d], val, n);
 )w2c_template"
 R"w2c_template(#endif
 )w2c_template"
@@ -2516,7 +2759,7 @@ R"w2c_template(  if (LIKELY(n <= dest->size && dest_addr <= dest->size - n &&
 )w2c_template"
 R"w2c_template(             n <= src->size && src_addr <= src->size - n)) {
 )w2c_template"
-R"w2c_template(    memmove((void*)(uintptr_t)&dest->data[dest_addr],
+R"w2c_template(    wasm_rt_bulk_memmove((void*)(uintptr_t)&dest->data[dest_addr],
 )w2c_template"
 R"w2c_template(            (const void*)(uintptr_t)&src->data[src_addr], n);
 )w2c_template"
@@ -2528,7 +2771,7 @@ R"w2c_template(  wasm_rt_dax_quiesce_t* q = wasm_rt_dax_enter2(
 )w2c_template"
 R"w2c_template(      WASM_RT_DAX_VIEW(dest), dest_addr, WASM_RT_DAX_VIEW(src), src_addr, n);
 )w2c_template"
-R"w2c_template(  memmove((void*)(uintptr_t)&dest->data[dest_addr],
+R"w2c_template(  wasm_rt_bulk_memmove((void*)(uintptr_t)&dest->data[dest_addr],
 )w2c_template"
 R"w2c_template(          (const void*)(uintptr_t)&src->data[src_addr], n);
 )w2c_template"
@@ -2540,7 +2783,7 @@ R"w2c_template(  MEM_RANGE_CHECK(dest, dest_addr, n, true);
 )w2c_template"
 R"w2c_template(  MEM_RANGE_CHECK(src, src_addr, n, false);
 )w2c_template"
-R"w2c_template(  memmove((void*)(uintptr_t)&dest->data[dest_addr],
+R"w2c_template(  wasm_rt_bulk_memmove((void*)(uintptr_t)&dest->data[dest_addr],
 )w2c_template"
 R"w2c_template(          (const void*)(uintptr_t)&src->data[src_addr], n);
 )w2c_template"
@@ -2565,7 +2808,7 @@ R"w2c_template(  if (LIKELY(n <= dest->size && dest_addr <= dest->size - n &&
 )w2c_template"
 R"w2c_template(             n <= src->size && src_addr <= src->size - n)) {
 )w2c_template"
-R"w2c_template(    memmove((void*)(uintptr_t)&dest->data[dest_addr], &src->data[src_addr], n);
+R"w2c_template(    wasm_rt_bulk_memmove((void*)(uintptr_t)&dest->data[dest_addr], &src->data[src_addr], n);
 )w2c_template"
 R"w2c_template(    return;
 )w2c_template"
@@ -2575,7 +2818,7 @@ R"w2c_template(  wasm_rt_dax_quiesce_t* q = wasm_rt_dax_enter2(
 )w2c_template"
 R"w2c_template(      WASM_RT_DAX_VIEW(dest), dest_addr, WASM_RT_DAX_VIEW(src), src_addr, n);
 )w2c_template"
-R"w2c_template(  memmove((void*)(uintptr_t)&dest->data[dest_addr], &src->data[src_addr], n);
+R"w2c_template(  wasm_rt_bulk_memmove((void*)(uintptr_t)&dest->data[dest_addr], &src->data[src_addr], n);
 )w2c_template"
 R"w2c_template(  wasm_rt_dax_exit(q);
 )w2c_template"
@@ -2585,7 +2828,7 @@ R"w2c_template(  MEM_RANGE_CHECK(dest, dest_addr, n, true);
 )w2c_template"
 R"w2c_template(  MEM_RANGE_CHECK(src, src_addr, n, false);
 )w2c_template"
-R"w2c_template(  memmove((void*)(uintptr_t)&dest->data[dest_addr], &src->data[src_addr], n);
+R"w2c_template(  wasm_rt_bulk_memmove((void*)(uintptr_t)&dest->data[dest_addr], &src->data[src_addr], n);
 )w2c_template"
 R"w2c_template(#endif
 )w2c_template"
@@ -2610,7 +2853,7 @@ R"w2c_template(  if (LIKELY(n <= dest->size && dest_addr <= dest->size - n &&
 )w2c_template"
 R"w2c_template(             n <= src->size && src_addr <= src->size - n)) {
 )w2c_template"
-R"w2c_template(    memmove(&dest->data[dest_addr],
+R"w2c_template(    wasm_rt_bulk_memmove(&dest->data[dest_addr],
 )w2c_template"
 R"w2c_template(            (const void*)(uintptr_t)&src->data[src_addr], n);
 )w2c_template"
@@ -2622,7 +2865,7 @@ R"w2c_template(  wasm_rt_dax_quiesce_t* q = wasm_rt_dax_enter2(
 )w2c_template"
 R"w2c_template(      WASM_RT_DAX_VIEW(dest), dest_addr, WASM_RT_DAX_VIEW(src), src_addr, n);
 )w2c_template"
-R"w2c_template(  memmove(&dest->data[dest_addr],
+R"w2c_template(  wasm_rt_bulk_memmove(&dest->data[dest_addr],
 )w2c_template"
 R"w2c_template(          (const void*)(uintptr_t)&src->data[src_addr], n);
 )w2c_template"
@@ -2634,7 +2877,7 @@ R"w2c_template(  MEM_RANGE_CHECK(dest, dest_addr, n, true);
 )w2c_template"
 R"w2c_template(  MEM_RANGE_CHECK(src, src_addr, n, false);
 )w2c_template"
-R"w2c_template(  memmove(&dest->data[dest_addr],
+R"w2c_template(  wasm_rt_bulk_memmove(&dest->data[dest_addr],
 )w2c_template"
 R"w2c_template(          (const void*)(uintptr_t)&src->data[src_addr], n);
 )w2c_template"

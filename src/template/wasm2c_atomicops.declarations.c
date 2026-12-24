@@ -1,5 +1,46 @@
 #include <stdatomic.h>
 
+#if defined(WASM_RT_TSAN) && WASM_RT_TSAN
+#include <sanitizer/tsan_interface_atomic.h>
+#define WASM_RT_TSAN_ATOM_u8  __tsan_atomic8
+#define WASM_RT_TSAN_ATOM_u16 __tsan_atomic16
+#define WASM_RT_TSAN_ATOM_u32 __tsan_atomic32
+#define WASM_RT_TSAN_ATOM_u64 __tsan_atomic64
+#define WASM_RT_TSAN_OP_u8(op)  __tsan_atomic8_##op
+#define WASM_RT_TSAN_OP_u16(op) __tsan_atomic16_##op
+#define WASM_RT_TSAN_OP_u32(op) __tsan_atomic32_##op
+#define WASM_RT_TSAN_OP_u64(op) __tsan_atomic64_##op
+#define WASM_RT_ATOMIC_LOAD_SC(t, ptr)                                      \
+  ((t)WASM_RT_TSAN_OP_##t(load)(                                            \
+      (const volatile WASM_RT_TSAN_ATOM_##t*)(ptr),                         \
+      __tsan_memory_order_seq_cst))
+#define WASM_RT_ATOMIC_STORE_SC(t, ptr, val)                                \
+  WASM_RT_TSAN_OP_##t(store)((volatile WASM_RT_TSAN_ATOM_##t*)(ptr),        \
+                             (WASM_RT_TSAN_ATOM_##t)(val),                  \
+                             __tsan_memory_order_seq_cst)
+#define WASM_RT_ATOMIC_XCHG_SC(t, ptr, val)                                 \
+  ((t)WASM_RT_TSAN_OP_##t(exchange)((volatile WASM_RT_TSAN_ATOM_##t*)(ptr), \
+                                    (WASM_RT_TSAN_ATOM_##t)(val),           \
+                                    __tsan_memory_order_seq_cst))
+#define WASM_RT_ATOMIC_CMP_XCHG_SC(t, ptr, exp_ptr, rep)                    \
+  do {                                                                      \
+    WASM_RT_TSAN_ATOM_##t tsan_exp_ = (WASM_RT_TSAN_ATOM_##t)(*(exp_ptr));  \
+    WASM_RT_TSAN_OP_##t(compare_exchange_strong)(                           \
+        (volatile WASM_RT_TSAN_ATOM_##t*)(ptr), &tsan_exp_,                 \
+        (WASM_RT_TSAN_ATOM_##t)(rep), __tsan_memory_order_seq_cst,          \
+        __tsan_memory_order_seq_cst);                                       \
+    *(exp_ptr) = (t)tsan_exp_;                                              \
+  } while (0)
+#else
+#define WASM_RT_ATOMIC_LOAD_SC(t, ptr) atomic_load((_Atomic t*)(ptr))
+#define WASM_RT_ATOMIC_STORE_SC(t, ptr, val) \
+  atomic_store((_Atomic t*)(ptr), (val))
+#define WASM_RT_ATOMIC_XCHG_SC(t, ptr, val) \
+  atomic_exchange((_Atomic t*)(ptr), (val))
+#define WASM_RT_ATOMIC_CMP_XCHG_SC(t, ptr, exp_ptr, rep) \
+  atomic_compare_exchange_strong((_Atomic t*)(ptr), (exp_ptr), (rep))
+#endif
+
 #ifndef WASM_RT_C11_AVAILABLE
 #error "C11 is required for Wasm threads and shared memory support"
 #endif
@@ -133,7 +174,7 @@ DEFINE_SHARED_STORE(i64_store32_shared, u32, u32, u64)
       uint8_t* const wasm_rt_local_memory_base, wasm_rt_shared_memory_t* mem, \
       u64 addr) {                                                             \
     ATOMIC_ALIGNMENT_CHECK(addr, t1);                                         \
-    t1 result = atomic_load((_Atomic t1*)MEM_ADDR_ATOMIC(mem, addr));          \
+    t1 result = WASM_RT_ATOMIC_LOAD_SC(t1, MEM_ADDR_ATOMIC(mem, addr));       \
     t3 ret = (t3)(t2)WASM_ADJUST_ENDIAN_##t1(result);                         \
     force_read(ret);                                                          \
     return ret;                                                               \
@@ -162,7 +203,7 @@ DEFINE_ATOMIC_LOAD(i64_atomic_load32_u, u32, u64, u64, FORCE_READ_INT)
       u64 addr, t2 value) {                                                   \
     ATOMIC_ALIGNMENT_CHECK(addr, t1);                                         \
     t1 wrapped = WASM_ADJUST_ENDIAN_##t1((t1)value);                          \
-    atomic_store((_Atomic t1*)MEM_ADDR_ATOMIC(mem, addr), wrapped);            \
+    WASM_RT_ATOMIC_STORE_SC(t1, MEM_ADDR_ATOMIC(mem, addr), wrapped);         \
   }                                                                           \
   DEF_MEM_CHECKS1(name##_shared, _shared_, t1, , void, t2)
 
@@ -180,18 +221,25 @@ DEFINE_ATOMIC_STORE(i64_atomic_store32, u32, u64)
 // checking that the value hasn't changed in the middle.
 #define WASM_RT_ATOMIC_RMW(t, ptr, value, opname, op, ret)    \
   do {                                                        \
-    t raw = atomic_load(ptr);                                 \
+    t raw = WASM_RT_ATOMIC_LOAD_SC(t, ptr);                   \
     while (1) {                                               \
       ret = WASM_ADJUST_ENDIAN_##t(raw);                      \
       t new_raw = WASM_ADJUST_ENDIAN_##t((ret)op(value));     \
-      if (atomic_compare_exchange_weak(ptr, &raw, new_raw)) { \
+      t prev_raw = raw;                                       \
+      WASM_RT_ATOMIC_CMP_XCHG_SC(t, ptr, &raw, new_raw);      \
+      if (raw == prev_raw) {                                  \
         break;                                                \
       }                                                       \
     }                                                         \
   } while (0)
+#elif defined(WASM_RT_TSAN) && WASM_RT_TSAN
+#define WASM_RT_ATOMIC_RMW(t, ptr, value, opname, op, ret)                  \
+  ret = (t)WASM_RT_TSAN_OP_##t(opname)(                                     \
+      (volatile WASM_RT_TSAN_ATOM_##t*)(ptr),                               \
+      (WASM_RT_TSAN_ATOM_##t)(value), __tsan_memory_order_seq_cst)
 #else
 #define WASM_RT_ATOMIC_RMW(t, ptr, value, opname, op, ret) \
-  ret = atomic_##opname(ptr, value)
+  ret = atomic_##opname((_Atomic t*)(ptr), value)
 #endif
 
 #define DEFINE_ATOMIC_RMW(name, opname, op, t1, t2)                           \
@@ -214,8 +262,8 @@ DEFINE_ATOMIC_STORE(i64_atomic_store32, u32, u64)
     ATOMIC_ALIGNMENT_CHECK(addr, t1);                                         \
     t1 wrapped = (t1)value;                                                   \
     t1 ret;                                                                   \
-    WASM_RT_ATOMIC_RMW(t1, (_Atomic t1*)MEM_ADDR_ATOMIC(mem, addr), wrapped,   \
-                       opname, op, ret);                                      \
+    WASM_RT_ATOMIC_RMW(t1, MEM_ADDR_ATOMIC(mem, addr), wrapped, opname, op,   \
+                       ret);                                                  \
     return (t2)ret;                                                           \
   }                                                                           \
   DEF_MEM_CHECKS1(name##_shared, _shared_, t1, return, t2, t2)
@@ -277,7 +325,7 @@ DEFINE_ATOMIC_RMW(i64_atomic_rmw_xor, fetch_xor, ^, u64, u64)
       u64 addr, t2 value) {                                                    \
     ATOMIC_ALIGNMENT_CHECK(addr, t1);                                          \
     t1 wrapped = WASM_ADJUST_ENDIAN_##t1((t1)value);                           \
-    t1 ret = atomic_##opname((_Atomic t1*)MEM_ADDR_ATOMIC(mem, addr), wrapped); \
+    t1 ret = WASM_RT_ATOMIC_XCHG_SC(t1, MEM_ADDR_ATOMIC(mem, addr), wrapped);  \
     return (t2)WASM_ADJUST_ENDIAN_##t1(ret);                                   \
   }                                                                            \
   DEF_MEM_CHECKS1(name##_shared, _shared_, t1, return, t2, t2)
@@ -312,8 +360,8 @@ DEFINE_ATOMIC_XCHG(i64_atomic_rmw_xchg, exchange, u64, u64)
     ATOMIC_ALIGNMENT_CHECK(addr, t2);                                         \
     t2 expected_wrapped = WASM_ADJUST_ENDIAN_##t2((t2)expected);              \
     t2 replacement_wrapped = WASM_ADJUST_ENDIAN_##t2((t2)replacement);        \
-    atomic_compare_exchange_strong((_Atomic t2*)MEM_ADDR_ATOMIC(mem, addr),    \
-                                   &expected_wrapped, replacement_wrapped);   \
+    WASM_RT_ATOMIC_CMP_XCHG_SC(t2, MEM_ADDR_ATOMIC(mem, addr),                \
+                               &expected_wrapped, replacement_wrapped);       \
     return (t1)WASM_ADJUST_ENDIAN_##t2(expected_wrapped);                     \
   }                                                                           \
   DEF_MEM_CHECKS2(name##_shared, _shared_, t2, return, t1, t1, t1)
@@ -420,4 +468,8 @@ static inline u32 memory_atomic_notify_shared_unchecked(
 }
 DEF_MEM_CHECKS1(memory_atomic_notify_shared, _shared_, u32, return, u32, u32)
 
+#if defined(WASM_RT_TSAN) && WASM_RT_TSAN
+#define atomic_fence() __tsan_atomic_thread_fence(__tsan_memory_order_seq_cst)
+#else
 #define atomic_fence() atomic_thread_fence(memory_order_seq_cst)
+#endif
