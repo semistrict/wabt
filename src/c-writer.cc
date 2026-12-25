@@ -3996,8 +3996,10 @@ void CWriter::WriteTryCatch(const TryExpr& tryexpr) {
         Newline());
   Write("uint32_t ", tlabel, "_size = wasm_rt_exception_size();", Newline());
   Write("void *", tlabel, " = alloca(", tlabel, "_size);", Newline());
-  Write("wasm_rt_memcpy(", tlabel, ", wasm_rt_exception(), ", tlabel, "_size);",
-        Newline());
+  /* Sized at run time, so the compiler calls memcpy for it: a bulk copy, which
+   * WASM_RT_TSAN keeps off TSan's interceptors. */
+  Write("wasm_rt_bulk_memcpy(", tlabel, ", wasm_rt_exception(), ", tlabel,
+        "_size);", Newline());
   PushFuncSection();
 
   assert(!tryexpr.catches.empty());
@@ -4195,8 +4197,8 @@ void CWriter::Write(const TableCatch& c) {
     PushType(Type::ExnRef);
     Write(StackVar(0), ".tag = wasm_rt_exception_tag();", Newline());
     Write(StackVar(0), ".size = wasm_rt_exception_size();", Newline());
-    Write("wasm_rt_memcpy(&", StackVar(0),
-          ".data, wasm_rt_exception(), wasm_rt_exception_size());", Newline());
+    Write("wasm_rt_bulk_memcpy(&", StackVar(0), ".data, wasm_rt_exception(), ",
+          StackVar(0), ".size);", Newline());
   }
 
   Write(GotoLabel(c.target), Newline());
