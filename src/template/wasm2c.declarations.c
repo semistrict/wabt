@@ -1581,8 +1581,8 @@ static inline void externref_table_init(wasm_rt_externref_table_t* dest,
                                        u64 dest_addr, u64 src_addr, u64 n) { \
     RANGE_CHECK(dest, dest_addr, n);                                         \
     RANGE_CHECK(src, src_addr, n);                                           \
-    memmove(dest->data + dest_addr, src->data + src_addr,                    \
-            n * sizeof(wasm_rt_##type##_t));                                 \
+    wasm_rt_bulk_memmove(dest->data + dest_addr, src->data + src_addr,       \
+                         n * sizeof(wasm_rt_##type##_t));                    \
   }
 
 DEFINE_TABLE_COPY(funcref)

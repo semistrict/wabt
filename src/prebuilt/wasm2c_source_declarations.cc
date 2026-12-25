@@ -3045,9 +3045,9 @@ R"w2c_template(    RANGE_CHECK(dest, dest_addr, n);                             
 )w2c_template"
 R"w2c_template(    RANGE_CHECK(src, src_addr, n);                                           \
 )w2c_template"
-R"w2c_template(    memmove(dest->data + dest_addr, src->data + src_addr,                    \
+R"w2c_template(    wasm_rt_bulk_memmove(dest->data + dest_addr, src->data + src_addr,       \
 )w2c_template"
-R"w2c_template(            n * sizeof(wasm_rt_##type##_t));                                 \
+R"w2c_template(                         n * sizeof(wasm_rt_##type##_t));                    \
 )w2c_template"
 R"w2c_template(  }
 )w2c_template"
