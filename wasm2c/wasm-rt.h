@@ -411,12 +411,30 @@ void wasm_rt_syscall_set_segue_base(void* base);
  */
 void* wasm_rt_syscall_get_segue_base();
 /**
- * If WASM_RT_SEGUE_FREE_SEGMENT is defined, we must only set the segment
- * register if it was changed since the last time it was set. The last value set
- * on the segment register is stored in this variable.
+ * The segment base, and how to set it. There is no copy of it in a variable of
+ * the thread: a stack can go on in another thread at any instruction, between
+ * the variable and the register too, or where the compiler still has the
+ * variable's address of the thread before. The register always is the thread's.
+ * POSIX uses FS for thread-local storage, and GS is free.
  */
-#if WASM_RT_SEGUE_FREE_SEGMENT
-extern WASM_RT_THREAD_LOCAL uintptr_t wasm_rt_last_segment_val;
+#ifdef __FSGSBASE__
+static inline uintptr_t wasm_rt_segue_read_base(void) {
+  if (wasm_rt_fsgsbase_inst_supported) {
+    return (uintptr_t)__builtin_ia32_rdgsbase64();
+  } else {
+    return (uintptr_t)wasm_rt_syscall_get_segue_base();
+  }
+}
+static inline void wasm_rt_segue_write_base(uintptr_t base) {
+  if (wasm_rt_fsgsbase_inst_supported) {
+    /* Reading takes less time than writing, which often is not necessary. */
+    if ((uintptr_t)__builtin_ia32_rdgsbase64() != base) {
+      __builtin_ia32_wrgsbase64(base);
+    }
+  } else {
+    wasm_rt_syscall_set_segue_base((void*)base);
+  }
+}
 #endif
 #endif
 

@@ -23,29 +23,6 @@
 #endif
 
 #if WASM_RT_USE_SEGUE_FOR_THIS_MODULE
-// POSIX uses FS for TLS, GS is free
-static inline uintptr_t wasm_rt_segue_read_base() {
-  if (wasm_rt_fsgsbase_inst_supported) {
-    return (uintptr_t)__builtin_ia32_rdgsbase64();
-  } else {
-    return (uintptr_t)wasm_rt_syscall_get_segue_base();
-  }
-}
-static inline void wasm_rt_segue_write_base(uintptr_t base) {
-#if WASM_RT_SEGUE_FREE_SEGMENT
-  if (wasm_rt_last_segment_val == base) {
-    return;
-  }
-
-  wasm_rt_last_segment_val = base;
-#endif
-
-  if (wasm_rt_fsgsbase_inst_supported) {
-    __builtin_ia32_wrgsbase64(base);
-  } else {
-    wasm_rt_syscall_set_segue_base((void*)base);
-  }
-}
 #define MEM_ADDR_MEMOP(mem, addr) ((uint8_t __seg_gs*)(uintptr_t)addr)
 #elif WASM_RT_USE_LOCAL_MEMORY_BASE_SIZE_FOR_THIS_MODULE
 #define MEM_ADDR_MEMOP(mem, addr) (&wasm_rt_local_memory_base[(addr)])

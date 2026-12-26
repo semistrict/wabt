@@ -45,50 +45,6 @@ R"w2c_template(#endif
 R"w2c_template(
 #if WASM_RT_USE_SEGUE_FOR_THIS_MODULE
 )w2c_template"
-R"w2c_template(// POSIX uses FS for TLS, GS is free
-)w2c_template"
-R"w2c_template(static inline uintptr_t wasm_rt_segue_read_base() {
-)w2c_template"
-R"w2c_template(  if (wasm_rt_fsgsbase_inst_supported) {
-)w2c_template"
-R"w2c_template(    return (uintptr_t)__builtin_ia32_rdgsbase64();
-)w2c_template"
-R"w2c_template(  } else {
-)w2c_template"
-R"w2c_template(    return (uintptr_t)wasm_rt_syscall_get_segue_base();
-)w2c_template"
-R"w2c_template(  }
-)w2c_template"
-R"w2c_template(}
-)w2c_template"
-R"w2c_template(static inline void wasm_rt_segue_write_base(uintptr_t base) {
-)w2c_template"
-R"w2c_template(#if WASM_RT_SEGUE_FREE_SEGMENT
-)w2c_template"
-R"w2c_template(  if (wasm_rt_last_segment_val == base) {
-)w2c_template"
-R"w2c_template(    return;
-)w2c_template"
-R"w2c_template(  }
-)w2c_template"
-R"w2c_template(
-  wasm_rt_last_segment_val = base;
-)w2c_template"
-R"w2c_template(#endif
-)w2c_template"
-R"w2c_template(
-  if (wasm_rt_fsgsbase_inst_supported) {
-)w2c_template"
-R"w2c_template(    __builtin_ia32_wrgsbase64(base);
-)w2c_template"
-R"w2c_template(  } else {
-)w2c_template"
-R"w2c_template(    wasm_rt_syscall_set_segue_base((void*)base);
-)w2c_template"
-R"w2c_template(  }
-)w2c_template"
-R"w2c_template(}
-)w2c_template"
 R"w2c_template(#define MEM_ADDR_MEMOP(mem, addr) ((uint8_t __seg_gs*)(uintptr_t)addr)
 )w2c_template"
 R"w2c_template(#elif WASM_RT_USE_LOCAL_MEMORY_BASE_SIZE_FOR_THIS_MODULE
