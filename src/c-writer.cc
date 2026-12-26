@@ -426,6 +426,7 @@ class CWriter {
   bool IsSingleUnsharedMemory();
   void WriteLocalMemoryBaseSizeDeclaration();
   void RefreshLocalMemorySize();
+  void RefreshMemoryAfterUnwind();
   void InstallSegueBase(Memory* memory, bool save_old_value);
   void RestoreSegueBase();
   void WriteExports(CWriterPhase);
@@ -3094,6 +3095,15 @@ void CWriter::RefreshLocalMemorySize() {
   }
 }
 
+// Where an exception lands. It may have left a function of another module, whose
+// memory the segment has now.
+void CWriter::RefreshMemoryAfterUnwind() {
+  RefreshLocalMemorySize();
+  if (IsSingleUnsharedMemory64() || IsSingleSharedMemory64()) {
+    InstallSegueBase(module_->memories[0], false /* save_old_value */);
+  }
+}
+
 void CWriter::InstallSegueBase(Memory* memory, bool save_old_value) {
   NonIndented(
       [&] { Write("#if WASM_RT_USE_SEGUE_FOR_THIS_MODULE", Newline()); });
@@ -3980,7 +3990,7 @@ size_t CWriter::BeginTry(const Block& block) {
 
 void CWriter::WriteTryCatch(const TryExpr& tryexpr) {
   const size_t mark = BeginTry(tryexpr.block);
-  RefreshLocalMemorySize();
+  RefreshMemoryAfterUnwind();
 
   /* exception has been thrown -- do we catch it? */
 
@@ -4127,7 +4137,7 @@ void CWriter::WriteTryDelegate(const TryExpr& tryexpr) {
 
 void CWriter::Write(const TryTableExpr& try_table_expr) {
   const size_t mark = BeginTry(try_table_expr.block);
-  RefreshLocalMemorySize();
+  RefreshMemoryAfterUnwind();
 
   /* exception has been thrown -- do we catch it? */
 
