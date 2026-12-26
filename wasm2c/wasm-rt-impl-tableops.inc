@@ -65,6 +65,9 @@ uint64_t WASM_RT_TABLE_APINAME(wasm_rt_grow)(WASM_RT_TABLE_TYPE* table,
                                              uint64_t delta,
                                              WASM_RT_TABLE_ELEMENT_TYPE init) {
   uint64_t old_elems = table->size;
+  if (delta == 0) {
+    return old_elems;
+  }
   /* Tables are kept within 32-bit sizes. */
   if (delta >= UINT32_MAX) {
     return (uint64_t)-1;

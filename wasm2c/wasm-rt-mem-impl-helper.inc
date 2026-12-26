@@ -237,9 +237,14 @@ static uint64_t MEMORY_API_NAME(grow_memory_impl)(MEMORY_TYPE* memory,
 
 uint64_t MEMORY_API_NAME(wasm_rt_grow_memory)(MEMORY_TYPE* memory,
                                               uint64_t delta) {
+#if WASM_RT_FIXED_MEMORY_SIZE
+  // Nor a lock, which a signal handler could not take again.
+  uint64_t ret = delta == 0 ? memory->pages : (uint64_t)-1;
+#else
   MEMORY_LOCK_AQUIRE(memory->mem_lock);
   uint64_t ret = MEMORY_API_NAME(grow_memory_impl)(memory, delta);
   MEMORY_LOCK_RELEASE(memory->mem_lock);
+#endif
 #ifdef WASM_RT_GROW_FAILED_HANDLER
   if (ret == (uint64_t)-1) {
     WASM_RT_GROW_FAILED_HANDLER();
