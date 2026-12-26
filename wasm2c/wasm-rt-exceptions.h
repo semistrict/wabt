@@ -46,6 +46,15 @@ WASM_RT_NO_RETURN void wasm_rt_throw(void);
 #define WASM_RT_UNWIND_TARGET wasm_rt_jmp_buf
 
 /**
+ * The exception that is being thrown, and where it goes, are those of the
+ * thread. An embedder whose stacks move from one thread to another can define
+ * WASM_RT_STACK_ALIGN_LOG2 for them to be those of the stack: each stack ends
+ * at a multiple of 1 << WASM_RT_STACK_ALIGN_LOG2 and is no larger than that,
+ * and its last WASM_RT_STACK_STATE_SIZE bytes, all zero at first, are for this.
+ */
+#define WASM_RT_STACK_STATE_SIZE 512
+
+/**
  * Get/Set the current unwind target if an exception is thrown.
  * When WASM_RT_SINGLE_THREAD_UNWIND is set (one Wasm execution thread per
  * host process), use a plain global inline accessor instead of TLS lookups.
