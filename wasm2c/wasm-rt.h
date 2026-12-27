@@ -39,6 +39,14 @@ extern "C" {
 #define LIKELY(x) (x)
 #endif
 
+/** Of a function that is rarely called: small rather than fast, and away from
+ * the others where the compiler can do that. */
+#if defined(__GNUC__)
+#define WASM_RT_COLD __attribute__((cold))
+#else
+#define WASM_RT_COLD
+#endif
+
 #if __has_builtin(__builtin_memcpy)
 #define wasm_rt_memcpy __builtin_memcpy
 #else

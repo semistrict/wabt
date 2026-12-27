@@ -971,6 +971,9 @@ struct Func {
   ExprList exprs;
   Location loc;
 
+  // From the custom section "metadata.code.cold": rarely called.
+  bool cold = false;
+
   // For a subset of features, the BinaryReaderIR tracks whether they are
   // actually used by the function. wasm2c (CWriter) uses this information to
   // limit its output in some cases.

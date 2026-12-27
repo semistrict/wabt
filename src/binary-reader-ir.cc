@@ -1746,13 +1746,22 @@ Result BinaryReaderIR::OnCodeMetadataFuncCount(Index count) {
 
 Result BinaryReaderIR::OnCodeMetadataCount(Index function_index, Index count) {
   if (function_index < module_->funcs.size()) {
-    code_metadata_queue_.push_func(module_->funcs[function_index]);
+    Func* func = module_->funcs[function_index];
+    if (current_metadata_name_ == "cold") {
+      // Of the function as a whole, not of one of its instructions.
+      func->cold = true;
+    } else {
+      code_metadata_queue_.push_func(func);
+    }
     return Result::Ok;
   }
   return Result::Error;
 }
 
 Result BinaryReaderIR::OnCodeMetadata(Offset offset, ByteSpan data) {
+  if (current_metadata_name_ == "cold") {
+    return Result::Ok;
+  }
   std::vector<uint8_t> data_(data.begin(), data.end());
   auto meta = std::make_unique<CodeMetadataExpr>(current_metadata_name_,
                                                  std::move(data_));

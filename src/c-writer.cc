@@ -387,6 +387,7 @@ class CWriter {
   void WriteTailCallWeakImports();
   void WriteFuncDeclarations();
   void WriteFuncDeclaration(const FuncDeclaration&, const std::string&);
+  void WriteCondition();
   void WriteTailCallFuncDeclaration(const std::string&);
   void WriteImportFuncDeclaration(const FuncDeclaration&,
                                   const std::string& module_name,
@@ -541,6 +542,8 @@ class CWriter {
   SymbolSet local_syms_;
   TypeVector type_stack_;
   std::vector<Label> label_stack_;
+  // The macro for the condition of the next branch, if a hint is before it.
+  const char* branch_hint_ = nullptr;
   std::vector<TryCatchLabel> try_catch_stack_;
   std::string module_prefix_;
   SymbolSet typevector_structs_;
@@ -2074,6 +2077,9 @@ void CWriter::WriteFuncDeclarations() {
     bool is_import = func_index < module_->num_func_imports;
     if (!is_import) {
       Write(InternalSymbolScope());
+      if (func->cold) {
+        Write("WASM_RT_COLD ");
+      }
       WriteFuncDeclaration(
           func->decl, DefineGlobalScopeName(ModuleFieldType::Func, func->name));
       Write(";", Newline());
@@ -2094,6 +2100,15 @@ void CWriter::WriteFuncDeclaration(const FuncDeclaration& decl,
   Write(ModuleInstanceTypeName(), "*");
   WriteParamTypes(decl);
   Write(")");
+}
+
+void CWriter::WriteCondition() {
+  if (branch_hint_) {
+    Write(branch_hint_, "(", StackVar(0), ")");
+    branch_hint_ = nullptr;
+  } else {
+    Write(StackVar(0));
+  }
 }
 
 void CWriter::WriteTailCallFuncDeclaration(const std::string& mangled_name) {
@@ -4232,7 +4247,9 @@ void CWriter::Write(const ExprList& exprs) {
         return;
 
       case ExprType::BrIf:
-        Write("if (", StackVar(0), ") {");
+        Write("if (");
+        WriteCondition();
+        Write(") {");
         DropTypes(1);
         Write(GotoLabel(cast<BrIfExpr>(&expr)->var), "}", Newline());
         break;
@@ -4365,8 +4382,13 @@ void CWriter::Write(const ExprList& exprs) {
         break;
       }
 
-      case ExprType::CodeMetadata:
+      case ExprType::CodeMetadata: {
+        const auto& metadata = *cast<CodeMetadataExpr>(&expr);
+        if (metadata.name == "branch_hint" && metadata.data.size() == 1) {
+          branch_hint_ = metadata.data[0] ? "LIKELY" : "UNLIKELY";
+        }
         break;
+      }
 
       case ExprType::Compare:
         Write(*cast<CompareExpr>(&expr));
@@ -4403,7 +4425,9 @@ void CWriter::Write(const ExprList& exprs) {
 
       case ExprType::If: {
         const IfExpr& if_ = *cast<IfExpr>(&expr);
-        Write("if (", StackVar(0), ") ", OpenBrace());
+        Write("if (");
+        WriteCondition();
+        Write(") ", OpenBrace());
         DropTypes(1);
         std::string label = DefineLabelName(if_.true_.label);
         DropTypes(if_.true_.decl.GetNumParams());
