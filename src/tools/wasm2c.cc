@@ -99,10 +99,6 @@ static void ParseOptions(int argc, char** argv) {
       "deterministic-fuel",
       "Insert deterministic fuel counter checks at function entries and loop headers",
       []() { s_write_c_options.deterministic_fuel = true; });
-  parser.AddOption(
-      "a64-host-entry",
-      "Export kw_uk_syscall host wrapper and redirect userland main() to rekernel_a64_enter_main",
-      []() { s_write_c_options.a64_host_entry = true; });
   parser.AddArgument("filename", OptionParser::ArgumentCount::One,
                      [](const char* argument) {
                        s_infile = argument;
@@ -137,36 +133,12 @@ Result Wasm2cMain(Errors& errors) {
 
   Module module;
   const bool kStopOnFirstError = true;
-  const bool need_kw_names =
-      !s_read_debug_names &&
-      (s_write_c_options.deterministic_fuel || s_write_c_options.a64_host_entry);
-  const bool kFailOnCustomSectionError = !need_kw_names;
+  const bool kFailOnCustomSectionError = true;
   ReadBinaryOptions options(s_write_c_options.features, s_log_stream.get(),
-                            s_read_debug_names || need_kw_names,
-                            kStopOnFirstError, kFailOnCustomSectionError);
+                            s_read_debug_names, kStopOnFirstError,
+                            kFailOnCustomSectionError);
   CHECK_RESULT(
       ReadBinaryIr(s_infile.c_str(), file_data, options, &errors, &module));
-  if (need_kw_names) {
-    // Keep only kwemu lifecycle and optional a64-host-entry function names
-    // while preserving short --no-debug-names identifiers.
-    for (Func* f : module.funcs) {
-      std::string_view n = f->name;
-      if (!n.empty() && n[0] == '$') {
-        n.remove_prefix(1);
-      }
-      const bool keep_kw =
-          n == "kw_run" || n == "kw_flush_tlb_all" ||
-          n == "kw_flush_tlb_range" || n == "kw_set_pgd" ||
-          n == "kw_cpu_init" || n == "kw_host_reset";
-      const bool keep_a64 =
-          s_write_c_options.a64_host_entry &&
-          (n == "kw_uk_syscall" || n == "main");
-      if (!keep_kw && !keep_a64) {
-        f->name.clear();
-      }
-      f->bindings.clear();
-    }
-  }
   CHECK_RESULT(ValidateModule(&module, &errors, s_write_c_options.features));
   CHECK_RESULT(GenerateNames(&module));
   /* TODO(binji): This shouldn't fail; if a name can't be applied

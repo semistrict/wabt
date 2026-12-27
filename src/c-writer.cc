@@ -2484,9 +2484,6 @@ void CWriter::AnalyzeStaticImmutableTables() {
       disqualified.insert(module_->GetTable(exp->var));
     }
   }
-  if (options_.a64_host_entry && !module_->tables.empty()) {
-    disqualified.insert(module_->tables[0]);
-  }
 
   // Walk every expression in every defined function to find any table
   // mutation/inspection instruction and any code-level ref.func.
@@ -3692,45 +3689,7 @@ void CWriter::Write(const Func& func) {
   WriteParamsAndLocals();
   Write("FUNC_PROLOGUE;", Newline());
   WriteLocalMemoryBaseSizeDeclaration();
-  std::string_view fname_clean = func.name;
-  if (!fname_clean.empty() && fname_clean[0] == '$') {
-    fname_clean.remove_prefix(1);
-  }
-  if (options_.a64_host_entry && fname_clean == "main" &&
-      func.GetNumParams() >= 2 && func.GetNumResults() == 1) {
-    std::vector<std::string> idx_names;
-    MakeTypeBindingReverseMapping(func.GetNumParamsAndLocals(), func.bindings,
-                                  &idx_names);
-    Write("{ extern u32 rekernel_a64_enter_main(void*, u32, u64);", Newline());
-    Write("  u32 a64_rc_ = rekernel_a64_enter_main(instance, (u32)",
-          ParamName(idx_names[0]), ", (u64)", ParamName(idx_names[1]), ");",
-          Newline());
-    Write("  FUNC_EPILOGUE; return a64_rc_; }", Newline());
-  }
-  enum class KwFuelHook { None, PauseOnly, Icount };
-  KwFuelHook kw_fuel_hook = KwFuelHook::None;
   if (options_.deterministic_fuel) {
-    if (fname_clean == "kw_run" && func.GetNumParams() == 2 &&
-        (func.GetParamType(0) == Type::I32 ||
-         func.GetParamType(0) == Type::I64)) {
-      kw_fuel_hook = KwFuelHook::Icount;
-    } else if (fname_clean == "kw_flush_tlb_all" ||
-               fname_clean == "kw_flush_tlb_range" ||
-               fname_clean == "kw_set_pgd" || fname_clean == "kw_cpu_init" ||
-               fname_clean == "kw_host_reset") {
-      kw_fuel_hook = KwFuelHook::PauseOnly;
-    }
-  }
-  if (kw_fuel_hook == KwFuelHook::Icount) {
-    std::vector<std::string> index_to_name;
-    MakeTypeBindingReverseMapping(func.GetNumParamsAndLocals(), func.bindings,
-                                  &index_to_name);
-    Write("const uint64_t w2c_kw_cpu_addr_ = (uint64_t)",
-          ParamName(index_to_name[0]), ";", Newline());
-    Write("wasm_rt_icount_enter(w2c_kw_cpu_addr_);", Newline());
-  } else if (kw_fuel_hook == KwFuelHook::PauseOnly) {
-    Write("wasm_rt_icount_enter(0);", Newline());
-  } else if (options_.deterministic_fuel) {
     Write("WASM_RT_CONSUME_FUEL();", Newline());
   }
 
@@ -3745,11 +3704,6 @@ void CWriter::Write(const Func& func) {
   PopLabel();
   ResetTypeStack(0);
   PushTypes(func.decl.sig.result_types);
-  if (kw_fuel_hook == KwFuelHook::Icount) {
-    Write("wasm_rt_icount_exit(w2c_kw_cpu_addr_);", Newline());
-  } else if (kw_fuel_hook == KwFuelHook::PauseOnly) {
-    Write("wasm_rt_icount_exit(0);", Newline());
-  }
   Write("FUNC_EPILOGUE;", Newline());
 
   // Return the top of the stack implicitly.
@@ -3764,17 +3718,6 @@ void CWriter::Write(const Func& func) {
 
   stream_ = prev_stream;
   FinishFunction(stack_vars_section);
-  if (options_.a64_host_entry && fname_clean == "kw_uk_syscall" &&
-      func.GetNumParams() == 7 && func.GetNumResults() == 1) {
-    Write(Newline(), "u64 ", ModuleInstanceTypeName(),
-          "_kw_uk_syscall_host(void* inst, u64 a0, u64 a1, u64 a2, u64 a3, "
-          "u64 a4, u64 a5, u64 a6) {",
-          Newline());
-    Write("  return ", GlobalName(ModuleFieldType::Func, func.name),
-          "((", ModuleInstanceTypeName(),
-          "*)inst, a0, a1, a2, a3, a4, a5, a6);", Newline());
-    Write("}", Newline());
-  }
 }
 
 template <typename Vars, typename TypeOf, typename ToDo>
@@ -7052,28 +6995,6 @@ void CWriter::WriteCSource() {
   WriteInit();
   WriteFree();
   WriteGetFuncType();
-  if (options_.a64_host_entry && !module_->tables.empty() &&
-      module_->tables[0]->elem_type == Type::FuncRef) {
-    const Table* tbl = module_->tables[0];
-    Write(Newline(), "u32 ", ModuleInstanceTypeName(),
-          "_install_sig_trampoline(void* raw_inst, void (*fn)(void*, u32)) {",
-          Newline());
-    Write("  ", ModuleInstanceTypeName(), "* instance = (",
-          ModuleInstanceTypeName(), "*)raw_inst;", Newline());
-    Write("  wasm_rt_func_type_t sig_type = ", kAdminSymbolPrefix, module_prefix_,
-          "_get_func_type(1, 0, WASM_RT_I32);", Newline());
-    Write("  if (!sig_type) return 0u;", Newline());
-    Write("  wasm_rt_funcref_t entry = { sig_type, (wasm_rt_function_ptr_t)fn, "
-          "{0}, instance };",
-          Newline());
-    Write("  instance->", GlobalName(ModuleFieldType::Table, tbl->name),
-          ".max_size += 1;", Newline());
-    Write("  uint64_t idx = wasm_rt_grow_funcref_table(&instance->",
-          GlobalName(ModuleFieldType::Table, tbl->name), ", 1, entry);",
-          Newline());
-    Write("  return (idx == UINT64_MAX) ? 0u : (u32)idx;", Newline());
-    Write("}", Newline());
-  }
 
   /* Write function bodies across the different output streams */
   WriteFuncs();
