@@ -68,11 +68,11 @@ void wasm_rt_load_exception(const wasm_rt_tag_t tag,
 }
 
 WASM_RT_NO_RETURN void wasm_rt_throw(void) {
-#if defined(WASM_RT_SINGLE_THREAD_UNWIND) && WASM_RT_SINGLE_THREAD_UNWIND
-  WASM_RT_LONGJMP(*wasm_rt_global_unwind_target, WASM_RT_TRAP_UNCAUGHT_EXCEPTION);
-#else
-  WASM_RT_LONGJMP(*exception_state()->unwind_target, WASM_RT_TRAP_UNCAUGHT_EXCEPTION);
-#endif
+  WASM_RT_UNWIND_TARGET* const target = wasm_rt_get_unwind_target();
+  if (!target) {
+    wasm_rt_trap(WASM_RT_TRAP_UNCAUGHT_EXCEPTION);
+  }
+  WASM_RT_LONGJMP(*target, WASM_RT_TRAP_UNCAUGHT_EXCEPTION);
 }
 
 #if !(defined(WASM_RT_SINGLE_THREAD_UNWIND) && WASM_RT_SINGLE_THREAD_UNWIND)

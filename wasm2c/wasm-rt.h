@@ -740,7 +740,11 @@ WASM_RT_NO_RETURN void wasm_rt_trap(wasm_rt_trap_t);
 /** Return a human readable error string based on a trap type. */
 const char* wasm_rt_strerror(wasm_rt_trap_t trap);
 
+/** An embedder can have one of its own, around WASM_RT_SETJMP_EXN: `instance` is
+ * that of the module there, and the value is not 0 where an exception arrived. */
+#ifndef wasm_rt_try
 #define wasm_rt_try(target) WASM_RT_SETJMP_EXN(target)
+#endif
 
 /** WebAssembly's default page size (64 KiB) */
 #define WASM_DEFAULT_PAGE_SIZE 65536

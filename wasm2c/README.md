@@ -466,7 +466,8 @@ A C implementation of these functions is also available in
 
 `wasm_rt_load_exception` sets the active exception to a given tag, size, and contents.
 
-`wasm_rt_throw` throws the active exception.
+`wasm_rt_throw` throws the active exception. Without an unwind target, that is
+the trap `WASM_RT_TRAP_UNCAUGHT_EXCEPTION`.
 
 `WASM_RT_UNWIND_TARGET` is the type of an unwind target if an
 exception is thrown and caught.
@@ -481,7 +482,8 @@ Three functions provide access to the active exception:
 
 `wasm_rt_try(target)` is a macro that captures the current calling
 environment as an unwind target and stores it into `target`, which
-must be of type `WASM_RT_UNWIND_TARGET`.
+must be of type `WASM_RT_UNWIND_TARGET`. An embedder that wants to know of
+exceptions where they are caught can define its own before `wasm-rt.h` does.
 
 `wasm_rt_allocate_exnref_table`, `wasm_rt_grow_exnref_table` and
 `wasm_rt_free_exnref_table` are the exnref versions of the funcref table
