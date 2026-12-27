@@ -14,10 +14,11 @@
  * limitations under the License.
  */
 
-#include "wasm-rt.h"
+#include "wasm-rt-impl.h"
 
 #include "wasm-rt-exceptions.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 #define MAX_EXCEPTION_SIZE 256
@@ -72,7 +73,19 @@ WASM_RT_NO_RETURN void wasm_rt_throw(void) {
   if (!target) {
     wasm_rt_trap(WASM_RT_TRAP_UNCAUGHT_EXCEPTION);
   }
-  WASM_RT_LONGJMP(*target, WASM_RT_TRAP_UNCAUGHT_EXCEPTION);
+#ifndef WASM_RT_TRAP_HANDLER
+  if (target == &g_wasm_rt_jmp_buf) {
+    /* wasm_rt_impl_try() of the embedder, which is good for once. */
+    WASM_RT_LONGJMP(*target, WASM_RT_TRAP_UNCAUGHT_EXCEPTION);
+  }
+#endif
+  /* The target of a try stays initialized until the code there takes it back:
+   * a signal can interrupt this at any instruction, and also when it is there
+   * already, and its handler can run code that throws to the same place. */
+  if (!target->initialized) {
+    abort();
+  }
+  WASM_RT_LONGJMP_UNCHECKED(target->buffer, WASM_RT_TRAP_UNCAUGHT_EXCEPTION);
 }
 
 #if !(defined(WASM_RT_SINGLE_THREAD_UNWIND) && WASM_RT_SINGLE_THREAD_UNWIND)
