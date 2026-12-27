@@ -131,13 +131,21 @@ static void* os_mmap(size_t size) {
   return addr;
 }
 
+// At a multiple of 2 MiB, so that the OS can put the memory on large pages.
 static void* os_mmap_shared(size_t size) {
+  const size_t alignment = (size_t)2 << 20;
   int map_prot = PROT_NONE;
   int map_flags = MAP_ANONYMOUS | MAP_SHARED;
-  uint8_t* addr = mmap(NULL, size, map_prot, map_flags, -1, 0);
-  if (addr == MAP_FAILED)
+  if (size > SIZE_MAX - alignment)
     return NULL;
-  return addr;
+  uint8_t* got = mmap(NULL, size + alignment, map_prot, map_flags, -1, 0);
+  if (got == MAP_FAILED)
+    return NULL;
+  size_t before = -(uintptr_t)got & (alignment - 1);
+  if (before)
+    munmap(got, before);
+  munmap(got + before + size, alignment - before);
+  return got + before;
 }
 
 static int os_munmap(void* addr, size_t size) {
