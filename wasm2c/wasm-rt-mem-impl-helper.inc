@@ -141,7 +141,9 @@ void MEMORY_API_NAME(wasm_rt_allocate_memory)(MEMORY_TYPE* memory,
     }
     memory->data = (MEMORY_CELL_TYPE)addr;
     memory->mmap_size = mmap_size;
-    wasm_rt_global_memory_base = addr;
+    if (!wasm_rt_global_memory_base) {
+      wasm_rt_global_memory_base = addr;
+    }
     return;
   }
 #endif
@@ -152,7 +154,9 @@ void MEMORY_API_NAME(wasm_rt_allocate_memory)(MEMORY_TYPE* memory,
     abort();
   }
 #ifdef WASM_RT_MEM_OPS_SHARED
-  wasm_rt_global_memory_base = (uint8_t*)memory->data;
+  if (!wasm_rt_global_memory_base) {
+    wasm_rt_global_memory_base = (uint8_t*)memory->data;
+  }
 #endif
 }
 
@@ -256,6 +260,11 @@ uint64_t MEMORY_API_NAME(wasm_rt_grow_memory)(MEMORY_TYPE* memory,
 }
 
 void MEMORY_API_NAME(wasm_rt_free_memory)(MEMORY_TYPE* memory) {
+#ifdef WASM_RT_MEM_OPS_SHARED
+  if (wasm_rt_global_memory_base == (uint8_t*)memory->data) {
+    wasm_rt_global_memory_base = NULL;
+  }
+#endif
 #if WASM_RT_USE_MMAP
 #ifdef WASM_RT_MEM_OPS_SHARED
   if (memory->mmap_size != 0) {
