@@ -81,8 +81,13 @@ class CodeMetadataExprQueue {
       }
 
       auto& current_metadata = current_entry.func_queue.front();
-      if (current_metadata->loc.offset + current_entry.func->loc.offset !=
-          offset) {
+      // Function-level cold markers emitted at body offset 0 attach to the
+      // first instruction so they survive WAT and binary round-trips.
+      bool matches_func_cold =
+          current_metadata->name == "cold" && current_metadata->loc.offset == 0;
+      if (!matches_func_cold &&
+          current_metadata->loc.offset + current_entry.func->loc.offset !=
+              offset) {
         continue;
       }
 
@@ -844,10 +849,12 @@ Result BinaryReaderIR::OnLocalDecl(Index decl_index, Index count, Type type) {
 }
 
 Result BinaryReaderIR::OnOpcode(Opcode opcode) {
-  while (std::unique_ptr<CodeMetadataExpr> metadata =
-             code_metadata_queue_.pop_match(current_func_,
-                                            GetLocation().offset - 1)) {
-    CHECK_RESULT(AppendExpr(std::move(metadata)));
+  if (current_func_) {
+    while (std::unique_ptr<CodeMetadataExpr> metadata =
+               code_metadata_queue_.pop_match(current_func_,
+                                              state->opcode_offset)) {
+      CHECK_RESULT(AppendExpr(std::move(metadata)));
+    }
   }
   module_->features_used.simd |= (opcode.GetResultType() == Type::V128);
   module_->features_used.threads |= (opcode.GetPrefix() == 0xfe);

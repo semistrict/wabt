@@ -8,4 +8,8 @@
     return)
   (func $cold (result i32)
     (@metadata.code.cold "")
-    i32.const 3))
+    i32.const 3)
+  (func $cold_simd
+    (@metadata.code.cold "")
+    v128.const i32x4 0 0 0 0
+    drop))

@@ -774,6 +774,7 @@ Result BinaryReader::ReadInstructions(Offset end_offset, const char* context) {
   std::stack<Opcode> nested_blocks;
   while (state_.offset < end_offset) {
     Opcode opcode;
+    state_.opcode_offset = state_.offset;
     CHECK_RESULT(ReadOpcode(&opcode, "opcode"));
     CALLBACK(OnOpcode, opcode);
     ERROR_UNLESS_OPCODE_ENABLED(opcode);

@@ -74,10 +74,11 @@ enum class TableInitExprStatus {
 class BinaryReaderDelegate {
  public:
   struct State {
-    explicit State(ByteSpan data) : data(data), offset(0) {}
+    explicit State(ByteSpan data) : data(data), offset(0), opcode_offset(0) {}
 
     ByteSpan data;
     Offset offset;
+    Offset opcode_offset;
   };
 
   virtual ~BinaryReaderDelegate() {}
