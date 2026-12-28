@@ -3111,7 +3111,11 @@ void CWriter::RefreshLocalMemorySize() {
 // memory the segment has now.
 void CWriter::RefreshMemoryAfterUnwind() {
   RefreshLocalMemorySize();
-  if (IsSingleUnsharedMemory64() || IsSingleSharedMemory64()) {
+  if (IsSingleUnsharedDefault32Memory()) {
+    NonIndented([&] { Write("#if !WASM_RT_SEGUE_FREE_SEGMENT", Newline()); });
+    InstallSegueBase(module_->memories[0], false /* save_old_value */);
+    NonIndented([&] { Write("#endif", Newline()); });
+  } else if (IsSingleUnsharedMemory64() || IsSingleSharedMemory64()) {
     InstallSegueBase(module_->memories[0], false /* save_old_value */);
   }
 }

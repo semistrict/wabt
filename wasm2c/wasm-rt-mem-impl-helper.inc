@@ -156,6 +156,7 @@ void MEMORY_API_NAME(wasm_rt_allocate_memory)(MEMORY_TYPE* memory,
 #endif
 }
 
+#if !WASM_RT_FIXED_MEMORY_SIZE
 // Returns 0 on success
 static int MEMORY_API_NAME(expand_data_allocation)(MEMORY_TYPE* memory,
                                                    uint64_t old_size,
@@ -234,6 +235,7 @@ static uint64_t MEMORY_API_NAME(grow_memory_impl)(MEMORY_TYPE* memory,
   memory->size = new_size;
   return old_pages;
 }
+#endif
 
 uint64_t MEMORY_API_NAME(wasm_rt_grow_memory)(MEMORY_TYPE* memory,
                                               uint64_t delta) {

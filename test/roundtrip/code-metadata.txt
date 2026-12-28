@@ -5,4 +5,7 @@
     i32.const 1234
     local.get 0
     (@metadata.code.test "aa\01a\ff") i32.add
-    return))
+    return)
+  (func $cold (result i32)
+    (@metadata.code.cold "")
+    i32.const 3))

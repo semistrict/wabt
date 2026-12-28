@@ -51,42 +51,55 @@ class CodeMetadataExprQueue {
     std::deque<std::unique_ptr<CodeMetadataExpr>> func_queue;
     Entry(Func* f) : func(f) {}
   };
-  std::deque<Entry> entries;
+  std::vector<std::deque<Entry>> sections;
 
  public:
   CodeMetadataExprQueue() {}
-  void push_func(Func* f) { entries.emplace_back(f); }
+  void begin_section() { sections.emplace_back(); }
+  void push_func(Func* f) {
+    assert(!sections.empty());
+    sections.back().emplace_back(f);
+  }
   void push_metadata(std::unique_ptr<CodeMetadataExpr> meta) {
-    assert(!entries.empty());
-    entries.back().func_queue.push_back(std::move(meta));
+    assert(!sections.empty() && !sections.back().empty());
+    sections.back().back().func_queue.push_back(std::move(meta));
   }
 
   std::unique_ptr<CodeMetadataExpr> pop_match(Func* f, Offset offset) {
-    std::unique_ptr<CodeMetadataExpr> ret;
-    if (entries.empty()) {
+    for (auto& entries : sections) {
+      if (entries.empty()) {
+        continue;
+      }
+
+      auto& current_entry = entries.front();
+      if (current_entry.func != f) {
+        continue;
+      }
+      if (current_entry.func_queue.empty()) {
+        entries.pop_front();
+        continue;
+      }
+
+      auto& current_metadata = current_entry.func_queue.front();
+      if (current_metadata->loc.offset + current_entry.func->loc.offset !=
+          offset) {
+        continue;
+      }
+
+      current_metadata->loc = Location(offset);
+      std::unique_ptr<CodeMetadataExpr> ret = std::move(current_metadata);
+      current_entry.func_queue.pop_front();
       return ret;
     }
+    return nullptr;
+  }
 
-    auto& current_entry = entries.front();
-
-    if (current_entry.func != f)
-      return ret;
-    if (current_entry.func_queue.empty()) {
-      entries.pop_front();
-      return ret;
+  void finish_func(Func* f) {
+    for (auto& entries : sections) {
+      if (!entries.empty() && entries.front().func == f) {
+        entries.pop_front();
+      }
     }
-
-    auto& current_metadata = current_entry.func_queue.front();
-    if (current_metadata->loc.offset + current_entry.func->loc.offset !=
-        offset) {
-      return ret;
-    }
-
-    current_metadata->loc = Location(offset);
-    ret = std::move(current_metadata);
-    current_entry.func_queue.pop_front();
-
-    return ret;
   }
 };
 
@@ -831,10 +844,10 @@ Result BinaryReaderIR::OnLocalDecl(Index decl_index, Index count, Type type) {
 }
 
 Result BinaryReaderIR::OnOpcode(Opcode opcode) {
-  std::unique_ptr<CodeMetadataExpr> metadata =
-      code_metadata_queue_.pop_match(current_func_, GetLocation().offset - 1);
-  if (metadata) {
-    return AppendExpr(std::move(metadata));
+  while (std::unique_ptr<CodeMetadataExpr> metadata =
+             code_metadata_queue_.pop_match(current_func_,
+                                            GetLocation().offset - 1)) {
+    CHECK_RESULT(AppendExpr(std::move(metadata)));
   }
   module_->features_used.simd |= (opcode.GetResultType() == Type::V128);
   module_->features_used.threads |= (opcode.GetPrefix() == 0xfe);
@@ -1361,6 +1374,7 @@ Result BinaryReaderIR::OnUnreachableExpr() {
 }
 
 Result BinaryReaderIR::EndFunctionBody(Index index) {
+  code_metadata_queue_.finish_func(current_func_);
   current_func_ = nullptr;
   if (!label_stack_.empty()) {
     PrintError("function %" PRIindex " missing end marker", index);
@@ -1737,6 +1751,7 @@ Result BinaryReaderIR::OnLocalNameLocalCount(Index index, Index count) {
 Result BinaryReaderIR::BeginCodeMetadataSection(std::string_view name,
                                                 Offset size) {
   current_metadata_name_ = name;
+  code_metadata_queue_.begin_section();
   return Result::Ok;
 }
 
@@ -1747,21 +1762,17 @@ Result BinaryReaderIR::OnCodeMetadataFuncCount(Index count) {
 Result BinaryReaderIR::OnCodeMetadataCount(Index function_index, Index count) {
   if (function_index < module_->funcs.size()) {
     Func* func = module_->funcs[function_index];
-    if (current_metadata_name_ == "cold") {
+    if (current_metadata_name_ == "cold" && count > 0) {
       // Of the function as a whole, not of one of its instructions.
       func->cold = true;
-    } else {
-      code_metadata_queue_.push_func(func);
     }
+    code_metadata_queue_.push_func(func);
     return Result::Ok;
   }
   return Result::Error;
 }
 
 Result BinaryReaderIR::OnCodeMetadata(Offset offset, ByteSpan data) {
-  if (current_metadata_name_ == "cold") {
-    return Result::Ok;
-  }
   std::vector<uint8_t> data_(data.begin(), data.end());
   auto meta = std::make_unique<CodeMetadataExpr>(current_metadata_name_,
                                                  std::move(data_));
